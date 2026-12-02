@@ -5,3 +5,4 @@ sif_images
 *.zip
 *.pth
 *.swp
+__pycache__/

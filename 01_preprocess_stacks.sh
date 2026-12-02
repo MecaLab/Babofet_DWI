@@ -84,9 +84,7 @@ for file_path in "${detected_stacks[@]}"; do
         mrmath - mean -axis 3 "$OUTPUT_DIR/${basename}_b1000_denoised.nii.gz" -force
 
 
-    # exrtact brain mask with nnunet
-
-    eval "$ACTIVATE_ENV"
+    # extract brain mask with nnunet (conda env activated by 00_run_pipeline.sh)
     BRAIN_MASK="${DERIVATIVES_DIR}/svrtk/${SUBJECT_ID}/${SESSION_ID}/dwi/${basename}_desc-brain_mask.nii.gz"
 
     python3 scripts/nnunet_brainmask.py \
