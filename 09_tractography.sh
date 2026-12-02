@@ -1,4 +1,7 @@
 #!/bin/bash
+# UNUSED: not called by 00_run_pipeline.sh (the call is commented out), and it reads
+# paths of an earlier layout (07_tensor_fitting/, 08_mask_propagation/) that no longer
+# exist. Kept for reference until it is fixed or removed (see issue #4).
 set -euo pipefail
 
 # ==========================================================
