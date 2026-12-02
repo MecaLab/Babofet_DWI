@@ -22,9 +22,7 @@ for file_path in "${detected_stacks[@]}"; do
 
     echo "Processing Acquisition: ${basename}"
 
-    # extact new mask on the motion corrected data
-    eval "$(conda shell.bash hook)"
-    conda activate nnunet
+    # extract new mask on the motion corrected data (conda env activated by 00_run_pipeline.sh)
 
     BRAIN_MASK="$OUTPUT_DIR/${basename}_brain_mask_eddycorr.nii.gz"
 
@@ -39,9 +37,7 @@ for file_path in "${detected_stacks[@]}"; do
     DILATED2_BRAIN_MASK="$OUTPUT_DIR/${basename}_brain_mask_eddycorr_dilated2.nii.gz"
     fslmaths "${BRAIN_MASK}" -kernel 3D -dilM "${DILATED_BRAIN_MASK}"
     fslmaths "${DILATED_BRAIN_MASK}" -kernel 2D -dilM "${DILATED2_BRAIN_MASK}"
-        
-    eval "$(conda shell.bash hook)"
-    conda activate eddy3
+
 
     fslmaths "$OUTPUT_DIR/${basename}_final_b0.nii.gz" -mul "${DILATED_BRAIN_MASK}" "$OUTPUT_DIR/${basename}_final_b0_masked.nii.gz"
     fslmaths "$OUTPUT_DIR/${basename}_final_b1000.nii.gz" -mul "${DILATED_BRAIN_MASK}" "$OUTPUT_DIR/${basename}_final_b1000_masked.nii.gz"

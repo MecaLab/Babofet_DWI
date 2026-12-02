@@ -1,112 +1,236 @@
 # Babofet DWI Pipeline
 
-An automated, end-to-end Slice-to-Volume Reconstruction (SVR) and preprocessing pipeline for Fetal and Baboon Diffusion-Weighted MRI (DWI).
+An end-to-end pipeline for in-utero fetal diffusion MRI (DWI) of the baboon, written for the
+BaboFet dataset (weekly fetal baboon MRI, MeCA team, Institut de Neurosciences de la Timone,
+Marseille). From several motion-corrupted single-shell DWI stacks of one session, it produces a
+motion-corrected super-resolution DWI at 0.5 mm aligned with the T2-weighted super-resolution
+of the same session, then diffusion tensor maps and fibre orientation distributions (FODs).
 
-## 🚀 Features
-- **Preprocessing:** Denoising, unringing, topup, N4 bias correction, and FSL Eddy (motion/distortion correction).
-- **Brain Extraction:** Automated masking using custom-trained nnU-Net models.
-- **Reconstruction:** Slice-to-volume reconstruction of high-resolution b0, b1000, and full DWI signals using MIRTK and SVRTK.
-- **Microstructure:** Tensor fitting (FA, MD, AD, RD) and CSD-based FOD estimation via MRtrix3.
-- **Alignment:** Registration of reconstructed DWI to high-resolution T2 structural templates.
+- **Preprocessing** of each stack: denoising, Gibbs-ringing removal, susceptibility distortion
+  correction (TOPUP with a reversed phase-encoding fieldmap, or a field estimated from the T2
+  when there is none), N4 bias correction, FSL eddy (eddy currents, motion, slice-to-volume).
+- **Brain extraction** with an nnU-Net model trained on fetal baboon b=0 images.
+- **Super-resolution reconstruction** of b=0, b=1000 and of the full DWI signal (spherical
+  harmonics) with MIRTK/SVRTK, in the space of the T2 super-resolution.
+- **Diffusion modelling** with MRtrix3: tensor and its metrics (FA, MD, AD, RD), constrained
+  spherical deconvolution (CSD) FODs.
+- **Alignment**: rigid T2 → DWI transform, and the tissue segmentation of the T2 brought into
+  DWI space.
 
----
+![Pipeline overview](images/pipeline.png)
 
-## 🛠️ Prerequisites
+Method: Cazzolla M, et al. *An open-source pipeline for super-resolution of fetal non-human
+primate diffusion MRI.* ISBI 2026.
 
-Before installing the Python dependencies, ensure you have the following neuroimaging software installed and accessible in your `$PATH`:
-* [FSL](https://fsl.fmrib.ox.ac.uk/fsl/fslwiki/FslInstallation) (v6.0+)
-* [MRtrix3](https://www.mrtrix.org/download/) (v3.0.8+)
-* [ANTs](https://github.com/ANTsX/ANTs) (v2.3+)
-* [Singularity](https://docs.sylabs.io/guides/2.6/user-guide/installation.html) (for SVR tools)
-* `python3` (3.6+) and `git` on the `$PATH` at start, for the provenance record (see [Provenance](#provenance)); the pipeline must be run from a git clone
+## Contents
 
----
+- [Pipeline steps](#pipeline-steps)
+- [Inputs](#inputs)
+- [Outputs](#outputs)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Configuration](#configuration)
+- [Usage](#usage)
+- [Provenance](#provenance)
+- [Known limitations](#known-limitations)
+- [Repository layout](#repository-layout)
 
-## ⚙️ Installation
+## Pipeline steps
 
-**1. Clone the repository**
+`00_run_pipeline.sh` runs the steps below in order, for one subject and one session. Each step
+is a separate script; working files go to `derivatives/intermediate/svrtk/sub-X/ses-Y/`.
 
-```
+| step | script | what it does | main tools |
+|---|---|---|---|
+| 1 | `01_preprocess_stacks.sh` | per stack: denoising, Gibbs removal, nnU-Net brain mask on the mean b=0, TOPUP (or a field from the T2 via FNIRT), N4 bias correction, eddy with slice-to-volume correction, eddy QC, mean b=0 and b=1000 | MRtrix, FSL, ANTs, nnU-Net |
+| 1a | `01a_brain_extraction.sh` | new brain mask on the corrected b=0 of each stack; masked b=0 and b=1000 | nnU-Net, FSL |
+| 2 | `02_register_stacks.sh` | picks the reference stack (structural similarity), registers every stack to it (rigid) | Python, FSL, MIRTK |
+| 3a | `03a_reconstruct_b0.sh` | super-resolution of b=0 | MIRTK (container) |
+| 3b | `03b_reconstruct_b1000.sh` | super-resolution of b=1000 | MIRTK (container) |
+| 4 | `04_align_to_t2.sh` | registers the b=0 reconstruction to the T2 super-resolution; transforms of every stack to the T2 | FSL, MIRTK |
+| 5 | `05_reconstruct_dwi.sh` | super-resolution of the full DWI signal (spherical harmonics, order 4, 0.5 mm) on the T2 grid | SVRTK (container) |
+| 6 | `06_fit_tensor.sh` | rigid T2 → mean DWI registration, final 4D DWI with its b=0, tensor and metrics, response function (`tournier`) and CSD FODs (lmax 6) | FSL, MRtrix |
+| 7 | `07_mask_propagation.sh` | brings the tissue segmentation of the T2 into DWI space (nearest label) | c3d, ANTs |
+
+`09_tractography.sh` is not called and reads an obsolete folder layout; it is kept for
+reference only.
+
+## Inputs
+
+The pipeline reads a BIDS dataset (paths set in `config/config.sh`):
+
+| input | path (under the BIDS root) |
+|---|---|
+| raw DWI stacks, single shell b=1000, phase encoding AP | `sourcedata/raw/sub-X/ses-Y/dwi/sub-X_ses-Y_dir-AP_run-NN_dwi.{nii.gz,bvec,bval,json}` |
+| reversed phase-encoding b=0 (optional, one per run) | `sourcedata/raw/sub-X/ses-Y/fmap/sub-X_ses-Y_dir-PA_run-NN_epi.{nii.gz,json}` |
+| T2 super-resolution (NiftyMIC), brain only | `derivatives/niftymic/sub-X/ses-Y/anat/sub-X_ses-Y_rec-niftymic_desc-brain_T2w.nii.gz` |
+| its brain mask | `derivatives/niftymic/sub-X/ses-Y/anat/sub-X_ses-Y_rec-niftymic_desc-brain_mask.nii.gz` |
+| tissue segmentation of the T2 | `derivatives/longiseg/sub-X/ses-Y/anat/sub-X_ses-Y_desc-longiseg_dseg.nii.gz` |
+
+When the brain-only T2 is missing, step 4 builds it from
+`..._rec-niftymic_desc-brainbg_T2w.nii.gz` and the mask, and writes it next to them.
+
+## Outputs
+
+| file | step | content |
+|---|---|---|
+| `derivatives/svrtk/sub-X/ses-Y/dwi/sub-X_ses-Y_dir-AP_run-NN_desc-brain_mask.nii.gz` | 1 | nnU-Net brain mask of each raw stack |
+| `derivatives/svrtk/sub-X/ses-Y/dwi/sub-X_ses-Y_dir-AP_rec-svrtk_SH.nii.gz` | 5 | spherical-harmonic coefficients of the reconstructed signal |
+| `derivatives/svrtk/sub-X/ses-Y/dwi/sub-X_ses-Y_rec-svrtk_dwi.{nii.gz,bvec,bval,json}` | 6 | reconstructed DWI, b=0 first, 0.5 mm; the JSON sidecar gives the code version |
+| `derivatives/svrtk/sub-X/ses-Y/dwi/sub-X_ses-Y_dir-AP_from-T2w_to-dwi_mode-image_xfm.txt` | 6 | rigid T2 → DWI transform, an FSL `flirt` matrix (input T2, reference mean DWI) |
+| `derivatives/svrtk/sub-X/ses-Y/dwi/sub-X_ses-Y_desc-tissue_segmentation.nii.gz` | 7 | tissue segmentation of the T2 in DWI space |
+| `derivatives/mrtrix/sub-X/ses-Y/dwi/sub-X_ses-Y_{FA,MD,AD,RD}.nii.gz` | 6 | tensor metrics |
+| `derivatives/mrtrix/sub-X/ses-Y/dwi/sub-X_ses-Y_colFA.nii.gz` | 6 | principal eigenvector modulated by FA |
+| `derivatives/mrtrix/sub-X/ses-Y/dwi/sub-X_ses-Y_tensor.nii.gz` | 6 | diffusion tensor |
+| `derivatives/{svrtk,mrtrix}/sub-X/ses-Y/sub-X_ses-Y_desc-babofetdwi_provenance.json` | all | provenance record of the run (see [Provenance](#provenance)) |
+
+The response function and the CSD FODs (`*_response_tournier.txt`, `*_fod_csd.{mif,nii.gz}`)
+are only in the working folder `derivatives/intermediate/svrtk/sub-X/ses-Y/` for now
+([#8](https://github.com/MecaLab/Babofet_DWI/issues/8)).
+
+## Requirements
+
+- Linux, bash. One session uses up to 64 threads and takes several hours; the provided Slurm
+  script asks for 250 GB of memory.
+- Tools on the `$PATH` (at INT, through the modules of `config/env_setup.sh`). The run stops if
+  a version differs from the one below (see [Configuration](#configuration)):
+
+  | tool | version | INT module |
+  |---|---|---|
+  | [MRtrix3](https://www.mrtrix.org/download/) | 3.0.8 | `mrtrix/3.0.8` |
+  | [FSL](https://fsl.fmrib.ox.ac.uk/fsl/docs/install/) (incl. eddy, topup, eddy_quad) | 6.0.7.19 (`$FSLDIR/etc/fslversion`) | `FSL/0.6.0.7.18` |
+  | [ANTs](https://github.com/ANTsX/ANTs) | 2.6.4 | `ANTS/0.2.6.4` |
+  | [Singularity](https://docs.sylabs.io/) | 3.11 tested | `singularity` |
+  | `jq`, `git`, `wget`, `unzip` | any | system |
+
+- [conda](https://docs.conda.io/) (or mamba) to create the Python environment.
+- The pipeline must run from a git clone (the provenance record reads the commit).
+
+## Installation
+
+### 1. Clone the repository
+
+```bash
 git clone https://github.com/MecaLab/Babofet_DWI.git
 cd Babofet_DWI
 ```
 
-**2. Download Singularity Images and Models**
+### 2. Containers, nnU-Net weights and c3d tool
 
-The pipeline requires pre-compiled MIRTK/SVRTK Singularity ```.sif``` images and pre-trained nnU-Net model weights. Run the provided script to download them:
+The MIRTK and SVRTK Singularity images (`sif_images/`) and the nnU-Net weights
+(`tools/nnunet/.../fold_*/checkpoint_final.pth`) are not in git. Download them with:
 
-```
+```bash
 bash scripts/download_dependencies.sh
 ```
 
-**3. Set up the Python Environment**
+The download links currently point to a personal AMU cloud folder; moving them to a team
+location with checksums is [#6](https://github.com/MecaLab/Babofet_DWI/issues/6).
 
-All required Python packages are listed in ```requirements.txt```
+### 3. Python environment
 
-```
-conda create -n babofet_env python=3.12
-conda activate babofet_env
-pip install -r requirements.txt
-```
+All the Python code of the pipeline (nnU-Net, stack selection, padding, provenance) runs in one
+conda environment, `babofet_dwi`, defined in `environment.yml` with exact versions (Python 3.12,
+PyTorch 2.6.0 CPU build, nnU-Net v2 2.6.4). Create it either for yourself, by name:
 
-**4. Install nnUNet**
-
-The following commands will install nnUNet in the envirorment
-
-```
-pip3 install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-pip install nnunetv2
+```bash
+conda env create -f environment.yml
 ```
 
+or once for the whole team, in a shared folder, by path:
 
-## 📂 Configuration
-
-**1. Configure Paths**
-
-Before running, update ```config/config.sh``` to match your directory structure:
-
+```bash
+conda env create -f environment.yml -p /path/to/shared/envs/babofet_dwi
 ```
-# config/config.sh variables
-export RAWDATA_DIR="/path/to/your/bids/rawdata"
-export DERIVATIVES_DIR="/path/to/your/bids/derivatives"
-export OUTPUT_TMP_DIR="/path/to/working/scratch"  # intermediary files
-```
-**3. HPC Cluster Users (SLURM)**
 
-If you use a module system on an HPC cluster, create a file named ```config/env_setup.sh``` and add your module load commands there. The pipeline will automatically load them:
+then give that path to the pipeline with `export BABOFET_DWI_ENV=/path/to/shared/envs/babofet_dwi`
+(in your `~/.bashrc`, for example). Editing `config/config.sh` instead works too, but it leaves the
+clone with an uncommitted change, and runs from such a clone are refused unless
+`BABOFET_ALLOW_DIRTY=1` (see [Provenance](#provenance)). There is nothing to activate by
+hand: `00_run_pipeline.sh` activates the environment itself.
+
+If `environment.yml` changes in a later version, update the environment:
+
+```bash
+conda env update -f environment.yml --prune
 ```
-# config/env_setup.sh
+
+### 4. Modules (HPC clusters)
+
+`config/env_setup.sh` loads the modules of the tools. The version shipped is the one of the INT
+cluster:
+
+```bash
 module purge
+module load all
 module load ANTS/0.2.6.4
 module load mrtrix/3.0.8
 module load singularity
 module load FSL/0.6.0.7.18
 ```
-otherwise delete the ```config/env_setup.sh``` file.
 
-## 🏃 Usage
-### Running Locally
+Adapt it to your cluster, or delete it if the tools are already on the `$PATH`.
 
-To run the pipeline locally or on interactive nodeon a single subject and session, execute the master script:
+### 5. Check the installation
+
+```bash
+source scripts/setup_environment.sh && bash scripts/check_environment.sh
 ```
-bash 00_run_pipeline.sh <SUBJECT_ID> <SESSION_ID>
 
-# Example:
+`scripts/setup_environment.sh` loads the modules, then activates the conda environment of
+`BABOFET_DWI_ENV` and puts it first on the `$PATH` (the INT FSL module ships its own `python3`,
+which must not run the pipeline's scripts). `scripts/check_environment.sh` checks the commands,
+the tool versions, the Python packages (against `environment.yml`) and the downloaded files,
+and prints what is missing. Every run does both before the first step.
+
+## Configuration
+
+`config/config.sh`, read by every step:
+
+| variable | meaning | default |
+|---|---|---|
+| `BABOFET_BIDS_DIR` | root of the BIDS dataset | `/envau/work/meca/data/BaboFet_BIDS` |
+| `RAWDATA_DIR` | raw data | `${BABOFET_BIDS_DIR}/sourcedata/raw` |
+| `DERIVATIVES_DIR` | derivatives (inputs and outputs) | `${BABOFET_BIDS_DIR}/derivatives` |
+| `OUTPUT_TMP_DIR` | working folder of each session | `${DERIVATIVES_DIR}/intermediate/svrtk` |
+| `SVR_B0_RESOLUTION`, `SVR_B0_ITERATIONS` | b=0 super-resolution | 0.5 mm, 6 |
+| `SVR_B1000_RESOLUTION`, `SVR_B1000_ITERATIONS` | b=1000 super-resolution | 0.5 mm, 6 |
+| `SVR_DWI_RESOLUTION`, `SVR_DWI_ITERATIONS`, `SVR_DWI_SH_ORDER`, `SVR_DWI_BVAL` | DWI super-resolution | 0.5 mm, 10, 4, 1000 |
+| `mirtk_path`, `svrtk_path`, `C3D_TOOL_PATH` | containers and c3d tool | under the clone |
+| `BABOFET_DWI_ENV` | conda environment: a name or a path | `babofet_dwi` |
+| `EXPECTED_MRTRIX_VERSION`, `EXPECTED_FSL_VERSION`, `EXPECTED_ANTS_VERSION` | versions required at start | 3.0.8, 6.0.7.19, 2.6.4 |
+| `NTHR` | threads | 64 |
+| `EXCLUDE_RUNS` | raw runs to skip, as `sub-X_ses-Y_dir-AP_run-NN` | two runs of Aziza 01 |
+
+`config/config.sh` is part of the code: a change must be committed before a run (see
+[Provenance](#provenance)), and its full text is kept in the provenance record of every run.
+
+## Usage
+
+Run every command from the root of the clone. There is no need to load modules or activate
+the environment beforehand.
+
+### One session
+
+```bash
 bash 00_run_pipeline.sh sub-Aziza ses-01
 ```
 
-### Running on a SLURM Cluster
+### On a Slurm cluster
 
-An example SLURM submission script is provided (sbatch_run.sh). You can edit the arrays inside the script to define your subjects/sessions, and submit it:
-```
-sbatch sbatch_run.sh <SUBJECT_ID> <SESSION_ID>
-
-# Example:
+```bash
 sbatch sbatch_run.sh sub-Aziza ses-01
 ```
+
+`sbatch_run.sh` submits one session (partition, memory and time are set in its header); the
+logs go to `logs2/<job id>.out` and `.err`. A job array for a batch of sessions is
+[#11](https://github.com/MecaLab/Babofet_DWI/issues/11).
+
 ### Run specific steps
 
-To run specific steps of the pipeline is necessary to comment out the steps to skip in the ```./00_run_pipeline.sh``` file:
+Comment out the steps to skip in `00_run_pipeline.sh` (this makes the working tree dirty: see
+`BABOFET_ALLOW_DIRTY` below). The steps read the files of the earlier steps from the working
+folder.
 
 ```bash
 # Example: skip the preprocessing
@@ -123,32 +247,36 @@ To run specific steps of the pipeline is necessary to comment out the steps to s
 
 echo "STEP 2: Registering stacks to reference..."
 run_step 02_register_stacks.sh
-echo "✅ STEP 2 complete."
-echo "-----------------------------------------"
-
-echo "STEP 3a: Reconstructing high-resolution b0 volume..."
-run_step 03a_reconstruct_b0.sh
-echo "✅ STEP 3a complete."
-echo "-----------------------------------------"
-
 ...
-
 ```
 
-Skipped steps are recorded as absent in the session's provenance record (next section); the steps
-of an earlier run stay listed under `PreviousRuns`.
+Skipped steps are absent from the provenance record of the run; the steps of an earlier run
+stay listed under `PreviousRuns`.
 
-### Provenance
+### Environment variables
+
+| variable | effect |
+|---|---|
+| `BABOFET_DWI_ENV=<name or path>` | use another conda environment than the one of `config/config.sh` |
+| `BABOFET_ALLOW_DIRTY=1` | run even though the clone has uncommitted changes (recorded as dirty) |
+| `BABOFET_ALLOW_VERSION_MISMATCH=1` | run even though a tool or Python package differs from the expected version (recorded) |
+
+For example: `BABOFET_ALLOW_DIRTY=1 bash 00_run_pipeline.sh sub-Aziza ses-01`.
+
+## Provenance
 
 Every run writes one JSON record per session (`scripts/provenance.py`, Python standard library
 only):
 
 - the code version: commit, `git describe`, branch, and whether the working tree had uncommitted
   changes (with the list of files and a hash of the diff);
-- tool versions (MRtrix, FSL, ANTs, Singularity, jq), loaded modules, Slurm job, host;
+- tool versions (MRtrix, FSL, ANTs, Singularity, jq), loaded modules, conda environment, Slurm
+  job, host;
+- the name and version of every Python package of the conda environment;
 - SHA-256 of the two containers (cached next to each image in `<image>.sha256`);
 - the full text of `config/config.sh` and `config/env_setup.sh`;
-- the inputs (raw DWI and fieldmaps, T2 SR and its mask, tissue segmentation) with SHA-256;
+- the inputs (raw DWI and fieldmaps, T2 super-resolution and its mask, tissue segmentation)
+  with SHA-256;
 - each step with its start, end and status, and the failed step if any;
 - the files of the session's derivative folders, with SHA-256 for those written by this run and
   `NotWrittenByThisRun` for the others (leftovers of earlier runs);
@@ -166,3 +294,32 @@ Where it goes:
 The run **refuses to start when the pipeline has uncommitted changes** (file-mode changes and
 untracked files are ignored), so that every output can be traced to a commit. To run anyway, set
 `BABOFET_ALLOW_DIRTY=1`; the record and the version string then say `dirty`.
+
+## Known limitations
+
+- Steps 1, 1a, 4, 5 and 7 do not stop at the first failing command (no `set -e`): a failure
+  inside them can go unnoticed, and the step is recorded as finished.
+- Step 1 fails on some raw sessions (a JSON field that `mrconvert` rejects, eddy's slice-timing
+  check): [#12](https://github.com/MecaLab/Babofet_DWI/issues/12).
+- The CSD FODs and response stay in the working folder:
+  [#8](https://github.com/MecaLab/Babofet_DWI/issues/8).
+- The run exclusions (`EXCLUDE_RUNS`) and the segmentation propagated in step 7 are not yet
+  versioned per session: [#9](https://github.com/MecaLab/Babofet_DWI/issues/9).
+- The working folder keeps about 13 GB per session:
+  [#10](https://github.com/MecaLab/Babofet_DWI/issues/10).
+
+## Repository layout
+
+```
+00_run_pipeline.sh         runs all steps for one session
+01_ ... 07_*.sh            the steps (see Pipeline steps)
+09_tractography.sh         unused, kept for reference
+sbatch_run.sh              Slurm submission of one session
+environment.yml            conda environment of the Python code
+config/config.sh           paths, parameters, environment name, expected tool versions
+config/env_setup.sh        module loads (INT cluster)
+scripts/                   helpers: nnU-Net brain mask, reference-stack selection, padding,
+                           provenance, environment check, dependency download
+tools/                     c3d affine tool, identity transforms, nnU-Net model metadata
+images/                    figures of this README
+```

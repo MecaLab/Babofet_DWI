@@ -188,12 +188,29 @@ def tools_info():
 
 
 def environment_info():
-    keys = ["LOADEDMODULES", "CONDA_DEFAULT_ENV", "CONDA_PREFIX", "SLURM_JOB_ID",
-            "SLURM_JOB_PARTITION", "SLURM_CPUS_ON_NODE"]
+    keys = ["LOADEDMODULES", "CONDA_DEFAULT_ENV", "CONDA_PREFIX", "BABOFET_DWI_ENV",
+            "BABOFET_ALLOW_DIRTY", "BABOFET_ALLOW_VERSION_MISMATCH", "PYTHONPATH",
+            "PYTHONNOUSERSITE", "SLURM_JOB_ID", "SLURM_JOB_PARTITION", "SLURM_CPUS_ON_NODE"]
     env = {k: os.environ[k] for k in keys if k in os.environ}
     env["Host"] = socket.gethostname()
     env["ProvenancePython"] = sys.version.split()[0]
+    env["ProvenancePythonPath"] = sys.executable
     return env
+
+
+def python_packages():
+    """Name and version of every package installed for this interpreter (the conda env of
+    the pipeline, which 00_run_pipeline.sh activates before recording)."""
+    try:
+        from importlib.metadata import distributions
+    except ImportError:  # Python < 3.8
+        return None
+    packages = {}
+    for dist in distributions():
+        name = dist.metadata["Name"]
+        if name:
+            packages[name] = dist.version
+    return dict(sorted(packages.items(), key=lambda item: item[0].lower()))
 
 
 def summary_of(record):
@@ -252,6 +269,7 @@ def cmd_start(a):
         "Run": {"Start": now(), "End": None, "Status": "running"},
         "Environment": environment_info(),
         "Tools": tools_info(),
+        "PythonPackages": python_packages(),
         "Containers": containers,
         "ConfigFiles": configs,
         "Inputs": [file_info(p) for p in a.input],

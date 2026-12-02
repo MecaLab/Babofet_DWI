@@ -24,8 +24,21 @@ export svrtk_path="$PWD/sif_images/svrtk.sif"
 
 C3D_TOOL_PATH="$PWD/tools/c3d_affine_tool"
 
+# --------- Software environment (see README, Installation) ---------
+# Conda environment of the pipeline, built from environment.yml: a name (conda env list) or
+# a path (conda env create -p). 00_run_pipeline.sh activates it once, after the modules of
+# config/env_setup.sh, so that every step uses it. Can be overridden from the shell.
+export BABOFET_DWI_ENV="${BABOFET_DWI_ENV:-babofet_dwi}"
+
+# Versions the pipeline is validated with. scripts/check_environment.sh stops the run when a
+# tool differs, unless BABOFET_ALLOW_VERSION_MISMATCH=1 (the provenance record keeps the
+# versions actually used). FSL is read from $FSLDIR/etc/fslversion: at INT the module
+# FSL/0.6.0.7.18 reports 6.0.7.19.
+EXPECTED_MRTRIX_VERSION="3.0.8"
+EXPECTED_FSL_VERSION="6.0.7.19"
+EXPECTED_ANTS_VERSION="2.6.4"
+
 # --------- Other Parameters ---------
 NTHR=64
-export ACTIVATE_ENV="eval \"\$(conda shell.bash hook)\" && conda activate babofet_env"
 
 export EXCLUDE_RUNS=("sub-Aziza_ses-01_dir-AP_run-05" "sub-Aziza_ses-01_dir-AP_run-06")

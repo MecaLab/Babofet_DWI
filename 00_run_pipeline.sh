@@ -7,19 +7,6 @@ set -e -u -o pipefail # Fail on error, undefined variable, or pipe failure
 
 # --- USER CONFIGURATION ---
 
-if [ -f "config/env_setup.sh" ]; then
-    source "config/env_setup.sh"
-fi
-
-# Check if required tools are in PATH
-for cmd in mrconvert fslmaths antsRegistration singularity python3; do
-    if ! command -v $cmd &> /dev/null; then
-        echo "Error: $cmd could not be found. Please ensure FSL, MRtrix, ANTs, Singularity and python3 are installed and loaded."
-        exit 1
-    fi
-done
-
-
 if [ "$#" -ne 2 ]; then
     echo "Usage: $0 <SUBJECT_ID> <SESSION_ID>"
     exit 1
@@ -28,6 +15,14 @@ fi
 export SUBJECT_ID="$1"
 export SESSION_ID="$2"
 source 'config/config.sh'
+
+# --- Software environment ---
+# Modules (FSL, MRtrix, ANTs, Singularity), then the conda env of the pipeline in front of
+# them, set up once here so that every step inherits it (an activation inside a step would end
+# with the step). scripts/check_environment.sh then checks commands, versions, Python packages
+# and weights, and stops the run if something is wrong.
+source scripts/setup_environment.sh || exit 1
+bash scripts/check_environment.sh
 
 export SESSION_BASENAME="${SUBJECT_ID}_${SESSION_ID}_dir-AP"
 export SESSION_BASENAME_NODIR="${SUBJECT_ID}_${SESSION_ID}"

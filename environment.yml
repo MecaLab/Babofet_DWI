@@ -1,0 +1,30 @@
+# Conda environment of the Babofet_DWI pipeline: the Python code only (nnU-Net brain masks,
+# reference-stack selection, stack padding, provenance). FSL, MRtrix3, ANTs and Singularity
+# come from the system or the modules (config/env_setup.sh).
+#
+# Linux x86_64. Create it by name or, for a team installation, by path:
+#   conda env create -f environment.yml
+#   conda env create -f environment.yml -p /path/to/shared/envs/babofet_dwi
+#
+# Pinned with `==`: the packages the pipeline imports itself, plus PyTorch and nnU-Net.
+# scripts/check_environment.sh compares these pins with the active environment at every run;
+# the provenance record lists every installed package with its version.
+# PyTorch is the CPU build (nnU-Net runs on CPU in the pipeline), from the PyTorch index.
+# The nnU-Net model was trained with PyTorch 2.6.0 (its fold_*/debug.json).
+name: babofet_dwi
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pip
+  - pip:
+      - --extra-index-url https://download.pytorch.org/whl/cpu
+      - torch==2.6.0+cpu
+      - torchvision==0.21.0+cpu
+      - nnunetv2==2.6.4
+      - numpy==2.5.5
+      - scipy==1.18.1
+      - pandas==3.1.2
+      - nibabel==5.5.0
+      - scikit-image==0.26.0
+      - tqdm==4.70.1
