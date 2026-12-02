@@ -43,7 +43,6 @@ TENSOR_NII="${OUTPUT_DIR}/${SESSION_BASENAME}_tensor.nii.gz"
 RESPONSE_TXT="${OUTPUT_DIR}/${SESSION_BASENAME}_response_tournier.txt"
 FOD_MIF="${OUTPUT_DIR}/${SESSION_BASENAME}_fod_csd.mif"
 FOD_NII="${OUTPUT_DIR}/${SESSION_BASENAME}_fod_csd.nii.gz"
-FOD_NORM_MIF="${OUTPUT_DIR}/${SESSION_BASENAME}_fod_csd_norm.mif"
 
 echo "--- Starting tensor fitting and metric extraction ---"
 
