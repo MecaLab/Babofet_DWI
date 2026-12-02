@@ -143,7 +143,10 @@ or once for the whole team, in a shared folder, by path:
 conda env create -f environment.yml -p /path/to/shared/envs/babofet_dwi
 ```
 
-then put that path in `BABOFET_DWI_ENV` (`config/config.sh`). There is nothing to activate by
+then give that path to the pipeline with `export BABOFET_DWI_ENV=/path/to/shared/envs/babofet_dwi`
+(in your `~/.bashrc`, for example). Editing `config/config.sh` instead works too, but it leaves the
+clone with an uncommitted change, and runs from such a clone are refused unless
+`BABOFET_ALLOW_DIRTY=1` (see [Provenance](#provenance)). There is nothing to activate by
 hand: `00_run_pipeline.sh` activates the environment itself.
 
 If `environment.yml` changes in a later version, update the environment:

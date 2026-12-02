@@ -90,7 +90,16 @@ mrtrix_version="$(mrinfo -version 2>/dev/null | sed -n 's/^== mrinfo \([^ ]*\) =
 check_version "MRtrix" "${EXPECTED_MRTRIX_VERSION}" "${mrtrix_version}"
 fsl_version="$(head -n 1 "${FSLDIR:-/nonexistent}/etc/fslversion" 2>/dev/null | sed 's/:.*//')"
 check_version "FSL (\$FSLDIR/etc/fslversion)" "${EXPECTED_FSL_VERSION}" "${fsl_version}"
-ants_version="$(antsApplyTransforms --version 2>/dev/null | sed -n 's/^ANTs Version: \([0-9.]*\).*/\1/p' | head -n 1)"
+# antsRegistration first, as in scripts/provenance.py: on the INT cluster (ANTs 2.6.4), the
+# version could not be read from `antsApplyTransforms --version` (stdout only), whereas
+# `antsRegistration --version` prints "ANTs Version: 2.6.4-g9d5a234". Both output streams are
+# read, and a leading "v" (ANTs Version: v2.6.4) is accepted.
+ants_version=""
+for cmd in antsRegistration antsApplyTransforms N4BiasFieldCorrection; do
+    command -v "${cmd}" >/dev/null 2>&1 || continue
+    ants_version="$("${cmd}" --version 2>&1 | sed -n 's/^ANTs Version: v\{0,1\}\([0-9][0-9.]*[0-9]\).*/\1/p' | head -n 1)"
+    [ -n "${ants_version}" ] && break
+done
 check_version "ANTs" "${EXPECTED_ANTS_VERSION}" "${ants_version}"
 
 # --- 3. Conda environment ------------------------------------------------------
