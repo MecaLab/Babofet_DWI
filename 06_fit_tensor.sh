@@ -104,9 +104,12 @@ cp "${OUTPUT_DIR}/${SESSION_BASENAME}_dwi_final_with_b0.nii.gz" "${DERIVATIVES_O
 cp "${OUTPUT_DIR}/${SESSION_BASENAME}_dwi_final_with_b0.bvec" "${DERIVATIVES_OUTPUT_DIR_SVRTK}/${SESSION_BASENAME_NODIR}_rec-svrtk_dwi.bvec"
 cp "${OUTPUT_DIR}/${SESSION_BASENAME}_dwi_final_with_b0.bval" "${DERIVATIVES_OUTPUT_DIR_SVRTK}/${SESSION_BASENAME_NODIR}_rec-svrtk_dwi.bval"
 
-# for bids need to say if dwi data is skull stripped or not
-touch "${DERIVATIVES_OUTPUT_DIR_SVRTK}/${SESSION_BASENAME_NODIR}_rec-svrtk_dwi.json"
-jq '. + {"SkullStripped": false}' "${DERIVATIVES_OUTPUT_DIR_SVRTK}/${SESSION_BASENAME_NODIR}_rec-svrtk_dwi.json"
+# BIDS sidecar: says the DWI is not skull stripped, and which code version made it
+# (the previous `touch` + `jq` left an empty file: jq printed to the terminal)
+python3 scripts/provenance.py sidecar --file "${PROVENANCE_FILE:-}" \
+    --out "${DERIVATIVES_OUTPUT_DIR_SVRTK}/${SESSION_BASENAME_NODIR}_rec-svrtk_dwi.json" \
+    --set SkullStripped=false \
+    --provenance-ref "../${SESSION_BASENAME_NODIR}_desc-babofetdwi_provenance.json"
 
 
 # --- Step 5: Fit Diffusion Tensor ---

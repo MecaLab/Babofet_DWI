@@ -12,9 +12,9 @@ if [ -f "config/env_setup.sh" ]; then
 fi
 
 # Check if required tools are in PATH
-for cmd in mrconvert fslmaths antsRegistration singularity; do
+for cmd in mrconvert fslmaths antsRegistration singularity python3; do
     if ! command -v $cmd &> /dev/null; then
-        echo "Error: $cmd could not be found. Please ensure FSL, MRtrix, ANTs, and Singularity are installed and loaded."
+        echo "Error: $cmd could not be found. Please ensure FSL, MRtrix, ANTs, Singularity and python3 are installed and loaded."
         exit 1
     fi
 done
@@ -54,6 +54,70 @@ mkdir -p "${DERIVATIVES_OUTPUT_DIR_MRTRIX}"
 export detected_stacks=( $(ls "${SESSION_RAW_DATA_DIR}"/${SUBJECT_ID}_${SESSION_ID}_*run-*_dwi.nii.gz 2>/dev/null | sort) )
 stack_count=${#detected_stacks[@]}
 
+# --- Provenance (scripts/provenance.py) ---
+# One record per session: code version, tools, containers, configuration, inputs, steps
+# and outputs. Kept in the working folder and copied next to the derivatives at the end.
+# The run refuses to start if the pipeline has uncommitted changes, unless
+# BABOFET_ALLOW_DIRTY=1 (the record then says so).
+PIPELINE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+provenance() { python3 "${PIPELINE_DIR}/scripts/provenance.py" "$@"; }
+
+export PROVENANCE_FILE="${OUTPUT_DIR}/${SESSION_BASENAME_NODIR}_provenance.json"
+PROVENANCE_NAME="${SESSION_BASENAME_NODIR}_desc-babofetdwi_provenance.json"
+PROVENANCE_COPY_SVRTK="${DERIVATIVES_DIR}/svrtk/${SUBJECT_ID}/${SESSION_ID}/${PROVENANCE_NAME}"
+PROVENANCE_COPY_MRTRIX="${DERIVATIVES_DIR}/mrtrix/${SUBJECT_ID}/${SESSION_ID}/${PROVENANCE_NAME}"
+
+PROVENANCE_OPTIONS=()
+if [ "${BABOFET_ALLOW_DIRTY:-0}" = "1" ]; then
+    PROVENANCE_OPTIONS+=(--allow-dirty)
+fi
+PROVENANCE_INPUTS=()
+while IFS= read -r f; do
+    PROVENANCE_INPUTS+=("$f")
+done < <(ls "${SESSION_RAW_DATA_DIR}"/${SUBJECT_ID}_${SESSION_ID}_*run-*_dwi.* \
+            "${SESSION_FMAP_DATA_DIR}"/* 2>/dev/null | sort)
+PROVENANCE_INPUTS+=("${T2W_RECONSTRUCTED}" "${T2W_RECONSTRUCTED_MASK}" "${T2W_RECONSTRUCTED_TISSUES}")
+
+provenance start --file "${PROVENANCE_FILE}" --pipeline-dir "${PIPELINE_DIR}" \
+    --subject "${SUBJECT_ID}" --session "${SESSION_ID}" \
+    ${PROVENANCE_OPTIONS[@]+"${PROVENANCE_OPTIONS[@]}"} \
+    --config "${PIPELINE_DIR}/config/config.sh" "${PIPELINE_DIR}/config/env_setup.sh" \
+    --container "${mirtk_path}" "${svrtk_path}" \
+    --input "${PROVENANCE_INPUTS[@]}"
+
+CURRENT_STEP=""
+run_step() {  # run_step <script.sh>: run one step and record its start, end and status
+    CURRENT_STEP="${1%.sh}"
+    provenance step --file "${PROVENANCE_FILE}" --name "${CURRENT_STEP}" --status started
+    bash "./$1"
+    provenance step --file "${PROVENANCE_FILE}" --name "${CURRENT_STEP}" --status finished
+    CURRENT_STEP=""
+}
+
+close_provenance() {  # on exit, success or failure: close the record and copy it
+    local code=$?
+    trap - EXIT
+    local status=finished
+    local extra=()
+    if [ "${code}" -ne 0 ]; then
+        status=failed
+        if [ -n "${CURRENT_STEP}" ]; then
+            extra=(--failed-step "${CURRENT_STEP}")
+        fi
+    fi
+    provenance end --file "${PROVENANCE_FILE}" --status "${status}" ${extra[@]+"${extra[@]}"} \
+        --outputs "${DERIVATIVES_OUTPUT_DIR_SVRTK}" "${DERIVATIVES_OUTPUT_DIR_SVRTK_XFM}" \
+                  "${DERIVATIVES_OUTPUT_DIR_MRTRIX}" \
+        --copy-to "${PROVENANCE_COPY_SVRTK}" "${PROVENANCE_COPY_MRTRIX}" \
+        --dataset "${DERIVATIVES_DIR}/svrtk=svrtk pipeline" \
+                  "${DERIVATIVES_DIR}/mrtrix=mrtrix (Babofet_DWI tensor fit)" \
+        || echo "provenance: could not close the record ${PROVENANCE_FILE}" >&2
+    exit "${code}"
+}
+trap close_provenance EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+
 # --- Execute Pipeline Steps ---
 
 echo "========================================="
@@ -65,52 +129,52 @@ echo "Number of stacks: ${stack_count}"
 echo "-----------------------------------------"
 
 echo "STEP 1: Preprocessing individual DWI stacks..."
-bash ./01_preprocess_stacks.sh
+run_step 01_preprocess_stacks.sh
 echo "✅ STEP 1 complete."
 echo "-----------------------------------------"
 
 echo "STEP 1a: Extracting brain mask..."
-bash ./01a_brain_extraction.sh
+run_step 01a_brain_extraction.sh
 echo "✅ STEP 1a complete."
 echo "-----------------------------------------"
 
 echo "STEP 2: Registering stacks to reference..."
-bash ./02_register_stacks.sh
+run_step 02_register_stacks.sh
 echo "✅ STEP 2 complete."
 echo "-----------------------------------------"
 
 echo "STEP 3a: Reconstructing high-resolution b0 volume..."
-bash ./03a_reconstruct_b0.sh
+run_step 03a_reconstruct_b0.sh
 echo "✅ STEP 3a complete."
 echo "-----------------------------------------"
 
 echo "STEP 3b: Reconstructing high-resolution b1000 volume..."
-bash ./03b_reconstruct_b1000.sh
+run_step 03b_reconstruct_b1000.sh
 echo "✅ STEP 3b complete."
 echo "-----------------------------------------"
 
 echo "STEP 4: Aligning reconstructed volumes to T2 template..."
-bash ./04_align_to_t2.sh
+run_step 04_align_to_t2.sh
 echo "✅ STEP 4 complete."
 echo "-----------------------------------------"
 
 echo "STEP 5: Reconstructing high-resolution DWI signal..."
-bash ./05_reconstruct_dwi.sh
+run_step 05_reconstruct_dwi.sh
 echo "✅ STEP 5 complete."
 echo "-----------------------------------------"
 
 echo "STEP 6: Fitting tensor and FOD..."
-bash ./06_fit_tensor.sh
+run_step 06_fit_tensor.sh
 echo "✅ STEP 6 complete."
 echo "-----------------------------------------"
 
 echo "STEP 7: Propagating masks..."
-bash ./07_mask_propagation.sh
+run_step 07_mask_propagation.sh
 echo "✅ STEP 7 complete."
 echo "-----------------------------------------"
 
 #echo "STEP 9: Tractography..."
-#bash ./09_tractography.sh
+#run_step 09_tractography.sh
 #echo "✅ STEP 9 complete."
 #echo "-----------------------------------------"
 

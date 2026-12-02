@@ -18,6 +18,7 @@ Before installing the Python dependencies, ensure you have the following neuroim
 * [MRtrix3](https://www.mrtrix.org/download/) (v3.0.8+)
 * [ANTs](https://github.com/ANTsX/ANTs) (v2.3+)
 * [Singularity](https://docs.sylabs.io/guides/2.6/user-guide/installation.html) (for SVR tools)
+* `python3` (3.6+) and `git` on the `$PATH` at start, for the provenance record (see [Provenance](#provenance)); the pipeline must be run from a git clone
 
 ---
 
@@ -111,25 +112,57 @@ To run specific steps of the pipeline is necessary to comment out the steps to s
 # Example: skip the preprocessing
 
 #echo "STEP 1: Preprocessing individual DWI stacks..."
-#bash ./01_preprocess_stacks.sh
+#run_step 01_preprocess_stacks.sh
 #echo "✅ STEP 1 complete."
 #echo "-----------------------------------------"
 
 #echo "STEP 1a: Extracting brain mask..."
-#bash ./01a_brain_extraction.sh
+#run_step 01a_brain_extraction.sh
 #echo "✅ STEP 1a complete."
 #echo "-----------------------------------------"
 
 echo "STEP 2: Registering stacks to reference..."
-bash ./02_register_stacks.sh
+run_step 02_register_stacks.sh
 echo "✅ STEP 2 complete."
 echo "-----------------------------------------"
 
 echo "STEP 3a: Reconstructing high-resolution b0 volume..."
-bash ./03a_reconstruct_b0.sh
+run_step 03a_reconstruct_b0.sh
 echo "✅ STEP 3a complete."
 echo "-----------------------------------------"
 
 ...
 
 ```
+
+Skipped steps are recorded as absent in the session's provenance record (next section); the steps
+of an earlier run stay listed under `PreviousRuns`.
+
+### Provenance
+
+Every run writes one JSON record per session (`scripts/provenance.py`, Python standard library
+only):
+
+- the code version: commit, `git describe`, branch, and whether the working tree had uncommitted
+  changes (with the list of files and a hash of the diff);
+- tool versions (MRtrix, FSL, ANTs, Singularity, jq), loaded modules, Slurm job, host;
+- SHA-256 of the two containers (cached next to each image in `<image>.sha256`);
+- the full text of `config/config.sh` and `config/env_setup.sh`;
+- the inputs (raw DWI and fieldmaps, T2 SR and its mask, tissue segmentation) with SHA-256;
+- each step with its start, end and status, and the failed step if any;
+- the files of the session's derivative folders, with SHA-256 for those written by this run and
+  `NotWrittenByThisRun` for the others (leftovers of earlier runs);
+- a summary of earlier runs of the same session (`PreviousRuns`).
+
+Where it goes:
+
+| file | content |
+|---|---|
+| `derivatives/intermediate/svrtk/sub-X/ses-Y/sub-X_ses-Y_provenance.json` | the record, updated during the run |
+| `derivatives/{svrtk,mrtrix}/sub-X/ses-Y/sub-X_ses-Y_desc-babofetdwi_provenance.json` | copies, written at the end (success or failure) |
+| `derivatives/svrtk/sub-X/ses-Y/dwi/sub-X_ses-Y_rec-svrtk_dwi.json` | BIDS sidecar: `SkullStripped`, code version, pointer to the record |
+| `derivatives/{svrtk,mrtrix}/dataset_description.json` | `GeneratedBy` gains one entry per code version that wrote into the dataset |
+
+The run **refuses to start when the pipeline has uncommitted changes** (file-mode changes and
+untracked files are ignored), so that every output can be traced to a commit. To run anyway, set
+`BABOFET_ALLOW_DIRTY=1`; the record and the version string then say `dirty`.
