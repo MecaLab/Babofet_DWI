@@ -389,14 +389,19 @@ for file_path in "${detected_stacks[@]}"; do
                 $DISP_FIELD_COMPONENT
         fi
 
-        # convert field in hz
+        # off-resonance field in Hz for eddy --field. FNIRT's displacement is in mm, and eddy reads
+        # field x readout time as a shift in voxels along the phase encoding, so
+        #   field = displacement / (voxel size along PE x TotalReadoutTime),
+        # with the sign of the PE polarity: the same convention as <run>_dwi_acqp.txt (voxel axes
+        # as stored), so that eddy moves each voxel by FNIRT's displacement.
+        case "${DWI_AP_DIR:0:1}" in i) PE_AXIS=0 ;; j) PE_AXIS=1 ;; k) PE_AXIS=2 ;; esac
+        PE_VOXEL_SIZE=$(python3 -c "import nibabel as nib; print(f\"{float(nib.load('$OUTPUT_DIR/${basename}_biascorr.nii.gz').header.get_zooms()[${PE_AXIS}]):.6g}\")")
+        echo "T2-based field: displacement / (${PE_VOXEL_SIZE} mm x ${DWI_AP_READOUT} s)"
         OFF_RESONANCE_FIELD="$OUTPUT_DIR/${basename}_off_resonance_field_hz.nii.gz"
         if [[ $DWI_AP_DIR == *"-"* ]]; then
-            # For negative PE directions (e.g., 'j-'), the sign is typically correct as is.
-            fslmaths "${DISP_FIELD_COMPONENT}" -div "${DWI_AP_READOUT}" -mul -1 "${OFF_RESONANCE_FIELD}"
+            fslmaths "${DISP_FIELD_COMPONENT}" -div "${PE_VOXEL_SIZE}" -div "${DWI_AP_READOUT}" -mul -1 "${OFF_RESONANCE_FIELD}"
         else
-            # For positive PE directions (e.g., 'j'), you often need to invert the sign.
-            fslmaths "${DISP_FIELD_COMPONENT}" -div "${DWI_AP_READOUT}" "${OFF_RESONANCE_FIELD}"
+            fslmaths "${DISP_FIELD_COMPONENT}" -div "${PE_VOXEL_SIZE}" -div "${DWI_AP_READOUT}" "${OFF_RESONANCE_FIELD}"
         fi
 
         # apply warp field to data for QC

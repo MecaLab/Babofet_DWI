@@ -65,8 +65,19 @@ reference only.
   polarity, another grid) the field is estimated by registering the b=0 to the T2 (FLIRT then
   FNIRT) and passed to eddy. The log prints the check and the choice, and the provenance record
   keeps them per run (`Runs`, see [Provenance](#provenance)).
+- **T2-based field.** FNIRT registers the b=0 to the T2 (rigidly brought onto the b=0 grid
+  by FLIRT), and step 1 keeps the displacement along the phase encoding. FNIRT gives it in mm,
+  while eddy reads `--field` (Hz) times `TotalReadoutTime` as a shift in voxels. Step 1
+  therefore writes `<run>_off_resonance_field_hz.nii.gz` = displacement / (voxel size along the
+  phase encoding × `TotalReadoutTime`), with the sign of the phase-encoding polarity.
 - **TOPUP acquisition parameters** take both phase-encoding vectors in the voxel axes of the
   DWI: `mrcat`, which builds the b=0 pair, puts the fieldmap on those axes.
+- **Sign convention of the phase-encoding vectors.** The vectors in the acquisition files
+  follow the voxel axes as stored (`i-` gives `-1 0 0`). FSL flips the first axis of images
+  whose voxel-to-world matrix has a positive determinant, so for those images, with the phase
+  encoding along the first axis, the sign is the opposite of `mrconvert -export_pe_eddy`'s. The
+  correction does not change: TOPUP's field and the T2-based field are computed with the same
+  vectors, so only the sign of the field maps in Hz is reversed for those stacks.
 - **eddy acquisition parameters.** With TOPUP, eddy reads TOPUP's own file
   (`<run>_topup_acqp.txt`, row 1 is the DWI). Without TOPUP, step 1 writes a one-row file,
   `<run>_dwi_acqp.txt`, with the DWI's phase-encoding vector and `TotalReadoutTime`; eddy reads
@@ -332,8 +343,9 @@ untracked files are ignored), so that every output can be traced to a commit. To
   that does not stop on errors. Run a session again from an empty working folder.
 - The T2-based distortion correction (stacks without a usable fieldmap) failed in eddy in every
   earlier version of this repository (eddy was given TOPUP's acquisition file, which only exists
-  with TOPUP). It has not yet run to the end on real data: check the first stacks corrected this
-  way.
+  with TOPUP), and its field was too strong by the voxel size along the phase encoding (the
+  displacement in mm was used as if in voxels). Stacks corrected this way by an earlier version
+  must be processed again.
 - The CSD FODs and response stay in the working folder:
   [#8](https://github.com/MecaLab/Babofet_DWI/issues/8).
 - The run exclusions (`EXCLUDE_RUNS`) and the segmentation propagated in step 7 are not yet
