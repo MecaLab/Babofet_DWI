@@ -55,6 +55,44 @@ is a separate script; working files go to `derivatives/intermediate/svrtk/sub-X/
 `09_tractography.sh` is not called and reads an obsolete folder layout; it is kept for
 reference only.
 
+### Step 1 details
+
+- **Distortion correction, per stack.** TOPUP is used when the reverse phase-encoding
+  fieldmap of the same run (`fmap/..._dir-PA_run-N_epi`) is usable: `scripts/check_fieldmap.py`
+  checks that it lies on the same grid as the DWI (voxel axes may be stored in another order)
+  and that its phase encoding is along the same axis with the **opposite** polarity, comparing
+  the directions in anatomical space. Otherwise (no fieldmap, a fieldmap acquired with the same
+  polarity, another grid) the field is estimated by registering the b=0 to the T2 (FLIRT then
+  FNIRT) and passed to eddy. The log prints the check and the choice, and the provenance record
+  keeps them per run (`Runs`, see [Provenance](#provenance)).
+- **T2-based field.** FNIRT registers the b=0 to the T2 (rigidly brought onto the b=0 grid
+  by FLIRT), and step 1 keeps the displacement along the phase encoding. FNIRT gives it in mm,
+  while eddy reads `--field` (Hz) times `TotalReadoutTime` as a shift in voxels. Step 1
+  therefore writes `<run>_off_resonance_field_hz.nii.gz` = displacement / (voxel size along the
+  phase encoding × `TotalReadoutTime`), with the sign of the phase-encoding polarity.
+- **TOPUP acquisition parameters** take both phase-encoding vectors in the voxel axes of the
+  DWI: `mrcat`, which builds the b=0 pair, puts the fieldmap on those axes.
+- **Sign convention of the phase-encoding vectors.** The vectors in the acquisition files
+  follow the voxel axes as stored (`i-` gives `-1 0 0`). FSL flips the first axis of images
+  whose voxel-to-world matrix has a positive determinant, so for those images, with the phase
+  encoding along the first axis, the sign is the opposite of `mrconvert -export_pe_eddy`'s. The
+  correction does not change: TOPUP's field and the T2-based field are computed with the same
+  vectors, so only the sign of the field maps in Hz is reversed for those stacks.
+- **eddy acquisition parameters.** With TOPUP, eddy reads TOPUP's own file
+  (`<run>_topup_acqp.txt`, row 1 is the DWI). Without TOPUP, step 1 writes a one-row file,
+  `<run>_dwi_acqp.txt`, with the DWI's phase-encoding vector and `TotalReadoutTime`; eddy reads
+  the T2-based field with it. `eddy_quad` gets the same file as eddy. Step 1 stops when the DWI
+  sidecar has no valid `PhaseEncodingDirection` (`i`, `j` or `k`, optionally with `-`) or
+  `TotalReadoutTime`.
+- **JSON sidecar.** `mrconvert -json_import` rejects arrays that are not all numbers or all
+  strings (for example `DeidentificationMethodCodeSequence`, a list of objects, in some raw
+  sidecars). Step 1 writes a copy of the sidecar without such entries
+  (`<run>_sidecar.json` in the working folder) and uses it for `mrconvert`, `eddy` and
+  `eddy_quad`; the raw sidecar is not modified. The entries left out are logged and recorded.
+- **Failures.** Step 1 stops at the first failing command, so that a stack never goes on with
+  files left in the working folder by an earlier run. `eddy_quad` is the exception: a failure
+  of this QC report is logged and recorded (`EddyQC: failed`), and the stack goes on.
+
 ## Inputs
 
 The pipeline reads a BIDS dataset (paths set in `config/config.sh`):
@@ -278,6 +316,8 @@ only):
 - the inputs (raw DWI and fieldmaps, T2 super-resolution and its mask, tissue segmentation)
   with SHA-256;
 - each step with its start, end and status, and the failed step if any;
+- per run (stack), under `Runs`: the fieldmap check, the distortion correction used (`topup` or
+  `t2-registration`), the sidecar entries left out, and a failed eddy QC if any;
 - the files of the session's derivative folders, with SHA-256 for those written by this run and
   `NotWrittenByThisRun` for the others (leftovers of earlier runs);
 - a summary of earlier runs of the same session (`PreviousRuns`).
@@ -297,10 +337,15 @@ untracked files are ignored), so that every output can be traced to a commit. To
 
 ## Known limitations
 
-- Steps 1, 1a, 4, 5 and 7 do not stop at the first failing command (no `set -e`): a failure
+- Steps 1a, 4, 5 and 7 do not stop at the first failing command (no `set -e`): a failure
   inside them can go unnoticed, and the step is recorded as finished.
-- Step 1 fails on some raw sessions (a JSON field that `mrconvert` rejects, eddy's slice-timing
-  check): [#12](https://github.com/MecaLab/Babofet_DWI/issues/12).
+- Files of an earlier run stay in the working folder and can be mistaken for new ones by a step
+  that does not stop on errors. Run a session again from an empty working folder.
+- The T2-based distortion correction (stacks without a usable fieldmap) failed in eddy in every
+  earlier version of this repository (eddy was given TOPUP's acquisition file, which only exists
+  with TOPUP), and its field was too strong by the voxel size along the phase encoding (the
+  displacement in mm was used as if in voxels). Stacks corrected this way by an earlier version
+  must be processed again.
 - The CSD FODs and response stay in the working folder:
   [#8](https://github.com/MecaLab/Babofet_DWI/issues/8).
 - The run exclusions (`EXCLUDE_RUNS`) and the segmentation propagated in step 7 are not yet
@@ -318,8 +363,8 @@ sbatch_run.sh              Slurm submission of one session
 environment.yml            conda environment of the Python code
 config/config.sh           paths, parameters, environment name, expected tool versions
 config/env_setup.sh        module loads (INT cluster)
-scripts/                   helpers: nnU-Net brain mask, reference-stack selection, padding,
-                           provenance, environment check, dependency download
+scripts/                   helpers: nnU-Net brain mask, fieldmap check, reference-stack
+                           selection, padding, provenance, environment check, dependency download
 tools/                     c3d affine tool, identity transforms, nnU-Net model metadata
 images/                    figures of this README
 ```

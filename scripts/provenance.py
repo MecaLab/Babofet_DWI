@@ -12,6 +12,8 @@ as the run goes:
              changes unless --allow-dirty. A record left by an earlier run of the
              same session is summarised under "PreviousRuns".
     step     mark a step as started / finished / failed.
+    note     record facts about one run (stack) under "Runs", e.g. the fieldmap check and
+             the distortion correction step 1 chose for it.
     end      close the record, list the derivative files (with SHA-256 for those
              written by this run, a flag for those that are not), copy the record
              next to the derivatives, and add this version to the GeneratedBy list
@@ -369,6 +371,20 @@ def cmd_end(a):
     return 0
 
 
+def cmd_note(a):
+    """Record KEY=VALUE facts about one run (stack) under "Runs" of the record."""
+    record = read_json(a.file)
+    entry = record.setdefault("Runs", {}).setdefault(a.run, {})
+    for item in a.set:
+        key, sep, value = item.partition("=")
+        if not sep or not key:
+            sys.stderr.write("provenance: note expects KEY=VALUE, got {!r}\n".format(item))
+            return 2
+        entry[key] = value
+    write_json(a.file, record)
+    return 0
+
+
 def cmd_sidecar(a):
     data = {}
     for item in a.set:
@@ -411,6 +427,11 @@ def main(argv=None):
     s.add_argument("--name", required=True)
     s.add_argument("--status", required=True, choices=["started", "finished", "failed"])
 
+    s = sub.add_parser("note")
+    s.add_argument("--file", required=True)
+    s.add_argument("--run", required=True, help="run (stack) name, e.g. sub-X_ses-01_dir-AP_run-01")
+    s.add_argument("--set", nargs="+", required=True, help="KEY=VALUE (stored as text)")
+
     s = sub.add_parser("end")
     s.add_argument("--file", required=True)
     s.add_argument("--status", required=True, choices=["finished", "failed"])
@@ -427,7 +448,8 @@ def main(argv=None):
     s.add_argument("--provenance-ref", help="path of the provenance copy, relative to the sidecar")
 
     a = p.parse_args(argv)
-    commands = {"start": cmd_start, "step": cmd_step, "end": cmd_end, "sidecar": cmd_sidecar}
+    commands = {"start": cmd_start, "step": cmd_step, "note": cmd_note, "end": cmd_end,
+                "sidecar": cmd_sidecar}
     if a.command not in commands:
         p.print_help()
         return 2

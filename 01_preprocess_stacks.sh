@@ -10,10 +10,33 @@
 #   5. Eddy Current, Motion, and Distortion Correction (FSL Eddy with TOPUP)
 #   6. Extraction of mean b0 and b1000 images for registration/reconstruction.
 #
+# Distortion correction, per stack: topup with the reverse phase-encoding fieldmap of the same
+# run when scripts/check_fieldmap.py finds it usable (same grid, opposite polarity); otherwise
+# (no fieldmap, same polarity, other grid) a field estimated by registering the b0 to the T2.
+# The choice is printed and recorded per run in the provenance record ("Runs").
+#
+# The step stops at the first failing command: a stack that fails must not go on with
+# files left in the working folder by an earlier run.
 # ==============================================================================
+set -e -o pipefail
 source config/config.sh
 
-detected_stacks=( $(ls "${SESSION_RAW_DATA_DIR}"/${SUBJECT_ID}_${SESSION_ID}_*run-*_dwi.nii.gz 2>/dev/null | sort) )
+# note_run <run> KEY=VALUE...: record per-run facts in the session's provenance record
+# (only when the step runs from 00_run_pipeline.sh, which creates the record)
+note_run() {
+    local run="$1"
+    shift
+    if [ -n "${PROVENANCE_FILE:-}" ] && [ -f "${PROVENANCE_FILE}" ]; then
+        python3 scripts/provenance.py note --file "${PROVENANCE_FILE}" --run "${run}" --set "$@" \
+            || echo "WARNING: could not write to the provenance record ${PROVENANCE_FILE}" >&2
+    fi
+}
+
+detected_stacks=( $(ls "${SESSION_RAW_DATA_DIR}"/${SUBJECT_ID}_${SESSION_ID}_*run-*_dwi.nii.gz 2>/dev/null | sort || true) )
+if [ "${#detected_stacks[@]}" -eq 0 ]; then
+    echo "ERROR: no DWI stack ${SUBJECT_ID}_${SESSION_ID}_*run-*_dwi.nii.gz in ${SESSION_RAW_DATA_DIR}" >&2
+    exit 1
+fi
 
 for file_path in "${detected_stacks[@]}"; do
 
@@ -36,17 +59,54 @@ for file_path in "${detected_stacks[@]}"; do
     RAW_FMAP_NII="${SESSION_FMAP_DATA_DIR}/${basename_fmap}_epi.nii.gz"
     RAW_FMAP_JSON="${SESSION_FMAP_DATA_DIR}/${basename_fmap}_epi.json"
 
+    # --- JSON SIDECAR FOR MRTRIX, EDDY AND EDDY QC ---
+    # mrconvert -json_import rejects arrays that are not all numbers or all strings, such as
+    # DeidentificationMethodCodeSequence (a list of objects) in some raw sidecars. A copy without
+    # such entries (and without objects or nulls) is used from here on; the raw sidecar is not
+    # modified.
+    SIDECAR="$OUTPUT_DIR/${basename}_sidecar.json"
+    jq 'with_entries(select(.value | if type == "array"
+            then (all(type == "number") or all(type == "string"))
+            else (type != "object" and type != "null") end))' "$RAW_JSON" > "$SIDECAR"
+    LEFT_OUT=$(jq -r --slurpfile kept "$SIDECAR" \
+        '[keys[] | select(. as $k | $kept[0] | has($k) | not)] | join(",")' "$RAW_JSON")
+    if [ -n "$LEFT_OUT" ]; then
+        echo "Sidecar: entries MRtrix cannot import, left out of ${SIDECAR}: ${LEFT_OUT}"
+        note_run "${basename}" "SidecarEntriesLeftOut=${LEFT_OUT}"
+    fi
+
+    DWI_AP_DIR=$(jq -r '.PhaseEncodingDirection' "$RAW_JSON")
+    DWI_AP_READOUT=$(jq -r '.TotalReadoutTime' "$RAW_JSON")
+
+    # phase-encoding vector of the DWI in its own voxel axes ("i-" -> "-1 0 0"), for the
+    # acqp files of topup and eddy; both values are checked before any processing
+    case "$DWI_AP_DIR" in
+        i) DWI_PE_VECTOR="1 0 0" ;;
+        i-) DWI_PE_VECTOR="-1 0 0" ;;
+        j) DWI_PE_VECTOR="0 1 0" ;;
+        j-) DWI_PE_VECTOR="0 -1 0" ;;
+        k) DWI_PE_VECTOR="0 0 1" ;;
+        k-) DWI_PE_VECTOR="0 0 -1" ;;
+        *)
+            echo "ERROR: PhaseEncodingDirection of ${basename} is '${DWI_AP_DIR}', not i, j or k (optionally with -)" >&2
+            exit 1 ;;
+    esac
+    if ! [[ "$DWI_AP_READOUT" =~ ^[0-9]*\.?[0-9]+([eE][-+]?[0-9]+)?$ ]]; then
+        echo "ERROR: TotalReadoutTime of ${basename} is '${DWI_AP_READOUT}', not a number" >&2
+        exit 1
+    fi
+
     SLICES=$(python3 -c "import nibabel as nib; print(nib.load('$RAW_NII').shape[2])")
     EVEN=1
     if (( SLICES % 2 != 0 )); then
         EVEN=0
-    fi 
+    fi
 
     mrconvert \
         "$RAW_NII" \
         "$OUTPUT_DIR/${basename}.mif" \
         -fslgrad "$RAW_BVEC" "$RAW_BVAL" \
-        -json_import "$RAW_JSON" \
+        -json_import "$SIDECAR" \
         -export_pe_eddy "$OUTPUT_DIR/${basename}_eddy_acqp.txt" "$OUTPUT_DIR/${basename}_eddy_index.txt" \
         -force
 
@@ -100,35 +160,57 @@ for file_path in "${detected_stacks[@]}"; do
     fslmaths "${DILATED_BRAIN_MASK}" -kernel 2D -dilM "${DILATED2_BRAIN_MASK}"
 
 
-    # --- TOPUP (if fmap exists) ---
+    # --- TOPUP (if a usable reverse phase-encoding fieldmap exists) ---
     TOPUP_OUTPUT_BASENAME="$OUTPUT_DIR/${basename}_topup_results"
 
-    DWI_AP_DIR=$(jq -r '.PhaseEncodingDirection' "$RAW_JSON")
-    DWI_AP_READOUT=$(jq -r '.TotalReadoutTime' "$RAW_JSON")
+    # topup needs the fieldmap on the DWI grid with the opposite phase-encoding polarity. Some
+    # raw "PA" fieldmaps were acquired with the same polarity as the DWI: those stacks, like the
+    # ones without fieldmap, get their distortion field from the T2 (eddy section below).
+    TOPUP_ENABLED=false
+    if [[ -f "$RAW_FMAP_NII" && -f "$RAW_FMAP_JSON" ]]; then
+        FMAP_CHECK=$(python3 scripts/check_fieldmap.py "$RAW_NII" "$RAW_JSON" "$RAW_FMAP_NII" "$RAW_FMAP_JSON")
+        IFS='|' read -r FMAP_STATUS _ FMAP_PE_VECTOR FMAP_DETAIL <<< "$FMAP_CHECK"
+        echo "Fieldmap check: ${FMAP_STATUS} (${FMAP_DETAIL})"
+        if [ "$FMAP_STATUS" = "reversed" ]; then
+            TOPUP_ENABLED=true
+        else
+            echo "WARNING: fieldmap ${basename_fmap} not usable with topup (${FMAP_STATUS}); distortion correction from the T2."
+        fi
+    else
+        FMAP_STATUS="absent"
+        FMAP_DETAIL="no ${basename_fmap}_epi.nii.gz/.json"
+        echo "WARNING: No corresponding fmap found for ${basename}. Distortion correction from the T2."
+    fi
+    if [ "$TOPUP_ENABLED" = true ]; then
+        DISTORTION_CORRECTION="topup"
+    else
+        DISTORTION_CORRECTION="t2-registration"
+    fi
+    note_run "${basename}" "FieldmapCheck=${FMAP_STATUS}" "FieldmapCheckDetail=${FMAP_DETAIL}" \
+        "DistortionCorrection=${DISTORTION_CORRECTION}"
 
-    if [[ -n "$RAW_FMAP_JSON" && -f "$RAW_FMAP_JSON" ]]; then
+    if [ "$TOPUP_ENABLED" = true ]; then
 
         # extact original b0 from both AP and PA (no preprocessing)
         dwiextract \
             "$OUTPUT_DIR/${basename}.mif" -bzero - | \
              mrmath - mean -axis 3 "$OUTPUT_DIR/${basename}_b0_original.nii.gz" -force
 
-        # merge AP bo and PA b0
+        # merge AP b0 and PA b0; mrcat puts the fieldmap on the voxel axes of the AP b0, even
+        # when the two files store their voxels in a different order
         mrcat \
             "$OUTPUT_DIR/${basename}_b0_original.nii.gz" \
             "$RAW_FMAP_NII" \
             "$OUTPUT_DIR/${basename}_b0_pair.nii.gz" \
             -force
 
-        # creat acqp file for topup
-        DWI_PA_DIR=$(jq -r '.PhaseEncodingDirection' "$RAW_FMAP_JSON")
+        # acqp file for topup: phase-encoding vectors in the voxel axes of the pair (those of
+        # the DWI; the fieldmap's as given by check_fieldmap.py) and the readout time of each
+        # image. eddy reads it too (EDDY_ACQP below): its row 1 is the DWI.
         DWI_PA_READOUT=$(jq -r '.TotalReadoutTime' "$RAW_FMAP_JSON")
-
-        # Convert i,j,k to FSL format
-        declare -A pe_vectors=( ["i"]="1 0 0" ["i-"]="-1 0 0" ["j"]="0 1 0" ["j-"]="0 -1 0" ["k"]="0 0 1" ["k-"]="0 0 -1" )
-        
-        echo "${pe_vectors[$DWI_AP_DIR]} ${DWI_AP_READOUT}" > "$OUTPUT_DIR/${basename}_topup_acqp.txt"
-        echo "${pe_vectors[$DWI_PA_DIR]} ${DWI_PA_READOUT}" >> "$OUTPUT_DIR/${basename}_topup_acqp.txt"
+        echo "${DWI_PE_VECTOR} ${DWI_AP_READOUT}" > "$OUTPUT_DIR/${basename}_topup_acqp.txt"
+        echo "${FMAP_PE_VECTOR} ${DWI_PA_READOUT}" >> "$OUTPUT_DIR/${basename}_topup_acqp.txt"
+        EDDY_ACQP="$OUTPUT_DIR/${basename}_topup_acqp.txt"
 
         if [ "$EVEN" -eq 0 ]; then
             config_file="b02b0_1.cnf"
@@ -146,11 +228,12 @@ for file_path in "${detected_stacks[@]}"; do
             --iout="$OUTPUT_DIR/${basename}_b0_pair_unwarped.nii.gz" \
             --fout="$OUTPUT_DIR/${basename}_topup_field.nii.gz" \
             --nthr=64
-
-        TOPUP_ENABLED=true
     else
-        echo "WARNING: No corresponding fmap found for ${basename}. Skipping topup."
-        TOPUP_ENABLED=false
+        # acqp file for eddy without topup: one row, the DWI's vector and readout time (the
+        # index file from mrconvert points every volume at row 1). eddy reads the T2-based
+        # field (--field, below) with it.
+        EDDY_ACQP="$OUTPUT_DIR/${basename}_dwi_acqp.txt"
+        echo "${DWI_PE_VECTOR} ${DWI_AP_READOUT}" > "$EDDY_ACQP"
     fi
 
     # --- BIAS FIELD CORRECTION ---
@@ -171,7 +254,8 @@ for file_path in "${detected_stacks[@]}"; do
     S_CORR=$(mrcalc "$N4_CORRECTED_B0" "$BRAIN_MASK" -mult - | mrmath - sum - -axis 0 | mrmath - sum - -axis 1 | mrmath - sum - -axis 2 | mrdump - | awk '{print $1}')
 
     # Calculate the global intensity scaling factor
-    SCALE=$(LC_NUMERIC=C awk "BEGIN {printf \"%.6f\", $S_ORIG == 0 ? 1.0 : $S_CORR / $S_ORIG}")
+    # (parentheses: BSD awk rejects an unparenthesised comparison in a printf list)
+    SCALE=$(LC_NUMERIC=C awk "BEGIN {printf \"%.6f\", ($S_ORIG == 0 ? 1.0 : $S_CORR / $S_ORIG)}")
 
     echo "Original intensity sum: $S_ORIG"
     echo "Corrected intensity sum: $S_CORR"
@@ -197,10 +281,10 @@ for file_path in "${detected_stacks[@]}"; do
                 --imain=\"$OUTPUT_DIR/${basename}_biascorr.nii.gz\" \
                 --mask=\"$DILATED2_BRAIN_MASK\" \
                 --index=\"$OUTPUT_DIR/${basename}_eddy_index.txt\" \
-                --acqp=\"$OUTPUT_DIR/${basename}_topup_acqp.txt\" \
+                --acqp=\"$EDDY_ACQP\" \
                 --bvecs=\"$RAW_BVEC\" \
                 --bvals=\"$RAW_BVAL\" \
-                --json=\"$RAW_JSON\" \
+                --json=\"$SIDECAR\" \
                 --out=\"$OUTPUT_DIR/${basename}_dwi_eddycorr\" \
                 --repol \
                 --ol_nstd=4 \
@@ -305,14 +389,19 @@ for file_path in "${detected_stacks[@]}"; do
                 $DISP_FIELD_COMPONENT
         fi
 
-        # convert field in hz
+        # off-resonance field in Hz for eddy --field. FNIRT's displacement is in mm, and eddy reads
+        # field x readout time as a shift in voxels along the phase encoding, so
+        #   field = displacement / (voxel size along PE x TotalReadoutTime),
+        # with the sign of the PE polarity: the same convention as <run>_dwi_acqp.txt (voxel axes
+        # as stored), so that eddy moves each voxel by FNIRT's displacement.
+        case "${DWI_AP_DIR:0:1}" in i) PE_AXIS=0 ;; j) PE_AXIS=1 ;; k) PE_AXIS=2 ;; esac
+        PE_VOXEL_SIZE=$(python3 -c "import nibabel as nib; print(f\"{float(nib.load('$OUTPUT_DIR/${basename}_biascorr.nii.gz').header.get_zooms()[${PE_AXIS}]):.6g}\")")
+        echo "T2-based field: displacement / (${PE_VOXEL_SIZE} mm x ${DWI_AP_READOUT} s)"
         OFF_RESONANCE_FIELD="$OUTPUT_DIR/${basename}_off_resonance_field_hz.nii.gz"
         if [[ $DWI_AP_DIR == *"-"* ]]; then
-            # For negative PE directions (e.g., 'j-'), the sign is typically correct as is.
-            fslmaths "${DISP_FIELD_COMPONENT}" -div "${DWI_AP_READOUT}" -mul -1 "${OFF_RESONANCE_FIELD}"
+            fslmaths "${DISP_FIELD_COMPONENT}" -div "${PE_VOXEL_SIZE}" -div "${DWI_AP_READOUT}" -mul -1 "${OFF_RESONANCE_FIELD}"
         else
-            # For positive PE directions (e.g., 'j'), you often need to invert the sign.
-            fslmaths "${DISP_FIELD_COMPONENT}" -div "${DWI_AP_READOUT}" "${OFF_RESONANCE_FIELD}"
+            fslmaths "${DISP_FIELD_COMPONENT}" -div "${PE_VOXEL_SIZE}" -div "${DWI_AP_READOUT}" "${OFF_RESONANCE_FIELD}"
         fi
 
         # apply warp field to data for QC
@@ -342,23 +431,26 @@ for file_path in "${detected_stacks[@]}"; do
     mrconvert "$OUTPUT_DIR/${basename}_dwi_eddycorr.nii.gz" \
               "$OUTPUT_DIR/${basename}_dwi_final.mif" \
               -fslgrad "$EDDY_ROTATED_BVECS" "$RAW_BVAL" \
-              -json_import "$RAW_JSON" \
+              -json_import "$SIDECAR" \
               -export_grad_mrtrix "$OUTPUT_DIR/${basename}_gradients.b" \
               -force
 
     awk 'NR==1{print}; NR>1{$4=sprintf("%.0f", $4); print}' "$OUTPUT_DIR/${basename}_gradients.b" > "$OUTPUT_DIR/${basename}_gradients_rounded.b"
 
-    # Run eddy QC
+    # Run eddy QC (a report only: a failure is recorded, the stack goes on)
     echo "Running eddy QC..."
     rm -rf "$OUTPUT_DIR/${basename}_dwi_eddycorr.qc"
-    eddy_quad \
+    if ! eddy_quad \
         "$OUTPUT_DIR/${basename}_dwi_eddycorr" \
         -idx "$OUTPUT_DIR/${basename}_eddy_index.txt" \
-        -par "$OUTPUT_DIR/${basename}_eddy_acqp.txt" \
+        -par "$EDDY_ACQP" \
         -m "$BRAIN_MASK" \
         -b "$RAW_BVAL" \
         -g "$EDDY_ROTATED_BVECS" \
-        -j "$RAW_JSON"
+        -j "$SIDECAR"; then
+        echo "WARNING: eddy_quad failed for ${basename}; no QC report, the stack goes on." >&2
+        note_run "${basename}" "EddyQC=failed"
+    fi
 
     # extract avg b0 and b1000
     dwiextract "$OUTPUT_DIR/${basename}_dwi_final.mif" -bzero - | mrmath - mean -axis 3 "$OUTPUT_DIR/${basename}_final_b0.nii.gz" -force
