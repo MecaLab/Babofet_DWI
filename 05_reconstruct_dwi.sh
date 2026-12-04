@@ -1,4 +1,5 @@
 #!/bin/bash
+set -e -u -o pipefail
 source config/config.sh
 
 # ==============================================================================
@@ -34,7 +35,11 @@ echo "--- Preparing for final DWI signal reconstruction ---"
 # ==============================================================================
 
 echo "--- Padding DWI stacks and preparing lists ---"
-detected_stacks=( $(ls "${OUTPUT_DIR}"/${SUBJECT_ID}_${SESSION_ID}_*run-*_dwi_eddycorr.nii.gz 2>/dev/null | sort) )
+detected_stacks=( $(ls "${OUTPUT_DIR}"/${SUBJECT_ID}_${SESSION_ID}_*run-*_dwi_eddycorr.nii.gz 2>/dev/null | sort || true) )
+if [ "${#detected_stacks[@]}" -eq 0 ]; then
+    echo "ERROR: no eddy-corrected stack ${SUBJECT_ID}_${SESSION_ID}_*run-*_dwi_eddycorr.nii.gz in ${OUTPUT_DIR}" >&2
+    exit 1
+fi
 
 max_slices=0
 STACK_PATHS_TO_PROCESS=()
@@ -96,7 +101,8 @@ for stack_path in "${STACK_PATHS_TO_PROCESS[@]}"; do
         EXPLODED_DOF_ARGS+=("${local_dof}")
     done
 
-    ((current_index++))
+    # (not ((current_index++)): its status is 1 when the index is 0, which stops set -e)
+    current_index=$((current_index + 1))
 done
 
 NUM_STACKS=${#PADDED_STACK_FILES[@]}
@@ -161,4 +167,5 @@ echo "High-resolution DWI signal saved to: ${OUTPUT_DWI_PATH}"
 
 cp "${OUTPUT_DIR}/shCoeff9.nii.gz" "${DERIVATIVES_OUTPUT_DIR_SVRTK}/${SESSION_BASENAME}_rec-svrtk_SH.nii.gz"
 
-rm "${OUTPUT_DIR}"/{corrected,orig,simulated,stack}*.nii.gz
+# (-f: a pattern that matches no file is not an error)
+rm -f "${OUTPUT_DIR}"/{corrected,orig,simulated,stack}*.nii.gz

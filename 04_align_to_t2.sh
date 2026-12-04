@@ -1,4 +1,5 @@
 #!/bin/bash
+set -e -u -o pipefail
 source config/config.sh
 
 
@@ -72,7 +73,11 @@ convert_xfm \
 echo "Calculating final transforms for all stacks to T2 space..."
 
 # Look in OUTPUT_DIR for successfully preprocessed b1000 files
-detected_stacks=( $(ls "${OUTPUT_DIR}"/${SUBJECT_ID}_${SESSION_ID}_*run-*_final_b1000.nii.gz 2>/dev/null | sort) )
+detected_stacks=( $(ls "${OUTPUT_DIR}"/${SUBJECT_ID}_${SESSION_ID}_*run-*_final_b1000.nii.gz 2>/dev/null | sort || true) )
+if [ "${#detected_stacks[@]}" -eq 0 ]; then
+    echo "ERROR: no preprocessed stack ${SUBJECT_ID}_${SESSION_ID}_*run-*_final_b1000.nii.gz in ${OUTPUT_DIR}" >&2
+    exit 1
+fi
 
 for file_path in "${detected_stacks[@]}"; do
     filename=$(basename "$file_path" .nii.gz)          # e.g., sub-01_ses-01_dir-AP_run-01_final_b1000
