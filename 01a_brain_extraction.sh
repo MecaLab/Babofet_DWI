@@ -1,20 +1,23 @@
 #!/bin/bash
+set -e -u -o pipefail
 # ==============================================================================
-# STEP 1: PREPROCESS INDIVIDUAL DWI STACKS
+# STEP 1a: BRAIN MASKS OF THE PREPROCESSED STACKS
 # ==============================================================================
 #
-# For each DWI stack, this script performs:
-#   1. Denoising (dwidenoise)
-#   3. Field Map Estimation using TOPUP (if opposite PE fmap exists)
-#   4. N4 Bias Field Correction
-#   5. Eddy Current, Motion, and Distortion Correction (FSL Eddy with TOPUP)
-#   6. Extraction of mean b0 and b1000 images for registration/reconstruction.
+# For each stack preprocessed by step 1, this script:
+#   1. extracts a brain mask from the corrected mean b=0 (nnU-Net);
+#   2. dilates it (3D, then 2D);
+#   3. writes the mean b=0 and b=1000 masked with the 3D-dilated mask.
 #
 # ==============================================================================
 source config/config.sh
 
-# Look in OUTPUT_DIR for successfully preprocessed b1000 files
-detected_stacks=( $(ls "${OUTPUT_DIR}"/${SUBJECT_ID}_${SESSION_ID}_*run-*_final_b1000.nii.gz 2>/dev/null | sort) )
+# Look in OUTPUT_DIR for the stacks preprocessed by step 1
+detected_stacks=( $(ls "${OUTPUT_DIR}"/${SUBJECT_ID}_${SESSION_ID}_*run-*_final_b1000.nii.gz 2>/dev/null | sort || true) )
+if [ "${#detected_stacks[@]}" -eq 0 ]; then
+    echo "ERROR: no preprocessed stack ${SUBJECT_ID}_${SESSION_ID}_*run-*_final_b1000.nii.gz in ${OUTPUT_DIR}" >&2
+    exit 1
+fi
 
 for file_path in "${detected_stacks[@]}"; do
     filename=$(basename "$file_path" .nii.gz)          # e.g., sub-01_ses-01_dir-AP_run-01_final_b1000

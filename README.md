@@ -55,6 +55,12 @@ is a separate script; working files go to `derivatives/intermediate/svrtk/sub-X/
 `09_tractography.sh` is not called and reads an obsolete folder layout; it is kept for
 reference only.
 
+Every step stops at the first failing command (`set -e -u -o pipefail`, which also stops on an
+unset variable and on a failure inside a pipe). The run then stops, and the provenance record
+says `failed` and names the step (see [Provenance](#provenance)). Steps 1a to 5 also stop when
+they find no stack to process in the working folder (steps 1a, 4 and 5 then say so in the log;
+steps 2, 3a and 3b stop without a message).
+
 ### Step 1 details
 
 - **Distortion correction, per stack.** TOPUP is used when the reverse phase-encoding
@@ -337,10 +343,10 @@ untracked files are ignored), so that every output can be traced to a commit. To
 
 ## Known limitations
 
-- Steps 1a, 4, 5 and 7 do not stop at the first failing command (no `set -e`): a failure
-  inside them can go unnoticed, and the step is recorded as finished.
-- Files of an earlier run stay in the working folder and can be mistaken for new ones by a step
-  that does not stop on errors. Run a session again from an empty working folder.
+- Files of an earlier run stay in the working folder. Steps 1a to 5 find their stacks by
+  listing the working folder, so a stack left by an earlier run (a run since excluded, for
+  example) is processed again with the new ones. Run a session again from an empty working
+  folder.
 - The T2-based distortion correction (stacks without a usable fieldmap) failed in eddy in every
   earlier version of this repository (eddy was given TOPUP's acquisition file, which only exists
   with TOPUP), and its field was too strong by the voxel size along the phase encoding (the
