@@ -17,6 +17,42 @@ source config/config.sh
 #
 # ==============================================================================
 
+# --- Where to work ---
+# This step reads and writes multi-GB files. On the shared storage, such accesses have stalled
+# for days (a process waiting on the filesystem). When the node's local disk has room, the step
+# therefore copies its inputs there, works there, and copies its outputs back at the end.
+SHARED_OUTPUT_DIR="${OUTPUT_DIR}"
+STEP6_INPUTS=(
+    reference_stack.txt
+    "${SESSION_BASENAME}_DWI_SVR_in_T2_space.nii.gz"
+    "${SESSION_BASENAME}_b0_SVR.nii.gz"
+    "${SESSION_BASENAME}_b0_SVR_to_T2.mat"
+    final-b-file.b
+)
+LOCAL_WORK_DIR=""
+if [ -z "${BABOFET_LOCAL_DIR}" ]; then
+    echo "BABOFET_LOCAL_DIR is empty: working in ${SHARED_OUTPUT_DIR}"
+elif [ ! -d "${BABOFET_LOCAL_DIR}" ] || [ ! -w "${BABOFET_LOCAL_DIR}" ]; then
+    echo "WARNING: ${BABOFET_LOCAL_DIR} is not a writable folder: working in ${SHARED_OUTPUT_DIR}" >&2
+else
+    dwi_kb=$(du -k "${SHARED_OUTPUT_DIR}/${SESSION_BASENAME}_DWI_SVR_in_T2_space.nii.gz" | cut -f1)
+    need_kb=$(( dwi_kb * LOCAL_SPACE_FACTOR ))
+    free_kb=$(df -Pk "${BABOFET_LOCAL_DIR}" | awk 'NR == 2 {print $4}')
+    if [ "${free_kb}" -ge "${need_kb}" ]; then
+        LOCAL_WORK_DIR=$(mktemp -d "${BABOFET_LOCAL_DIR}/babofet-step6-${SESSION_BASENAME_NODIR}-XXXXXX")
+        # removed on exit, success or failure (a stopped job exits through the TERM trap)
+        trap 'rm -rf "${LOCAL_WORK_DIR}"' EXIT
+        trap 'exit 143' TERM
+        echo "Working in ${LOCAL_WORK_DIR} (local disk: $(( free_kb / 1048576 )) GB free, $(( need_kb / 1048576 )) GB needed)"
+        for f in "${STEP6_INPUTS[@]}"; do
+            cp "${SHARED_OUTPUT_DIR}/${f}" "${LOCAL_WORK_DIR}/"
+        done
+        OUTPUT_DIR="${LOCAL_WORK_DIR}"
+    else
+        echo "WARNING: ${BABOFET_LOCAL_DIR} has $(( free_kb / 1048576 )) GB free, $(( need_kb / 1048576 )) GB needed: working in ${SHARED_OUTPUT_DIR}" >&2
+    fi
+fi
+
 # --- Configuration ---
 REF_STACK_FILE="${OUTPUT_DIR}/reference_stack.txt"
 REFERENCE_STACK=$(cat "$REF_STACK_FILE")
@@ -151,11 +187,15 @@ cp "${OUTPUT_DIR}/${SESSION_BASENAME}_tensor.nii.gz" "${DERIVATIVES_OUTPUT_DIR_M
 # --- Step 7: Estimate Response Function and Fiber Orientation Distribution (FOD) ---
 echo "STEP 7.7: Estimating response function and FODs via CSD..."
 # Estimate response function
+# (-scratch: its scratch folder, removed on success, goes in the folder of this step rather
+# than in the folder the run was started from; MRtrix also puts there the temporary files of
+# the pipes it runs, an uncompressed copy of the DWI)
 dwi2response tournier \
     "${RECON_DWI}" "${RESPONSE_TXT}" \
     -lmax 6 \
     -grad "${BASE_GRAD_FILE}" \
     -mask "${OUTPUT_DIR}/${SESSION_BASENAME}_T2_mask.nii.gz" \
+    -scratch "${OUTPUT_DIR}" \
     -nthreads 64 -force
 
 # Estimate Fiber Orientation Distributions using CSD
@@ -173,6 +213,22 @@ mrconvert \
     "${FOD_NII}" \
     -force
 echo "FOD estimation complete. Output saved to ${FOD_MIF}"
+
+# --- Copy the outputs back to the working folder ---
+if [ -n "${LOCAL_WORK_DIR}" ]; then
+    echo "Copying the outputs back to ${SHARED_OUTPUT_DIR} ($(du -sk "${LOCAL_WORK_DIR}" | awk '{printf "%.1f", $1 / 1048576}') GB in ${LOCAL_WORK_DIR})"
+    for path in "${LOCAL_WORK_DIR}"/*; do
+        name=$(basename "${path}")
+        case " ${STEP6_INPUTS[*]} " in
+            *" ${name} "*) continue ;;  # inputs are already there
+        esac
+        if [ -f "${path}" ]; then
+            cp "${path}" "${SHARED_OUTPUT_DIR}/"
+        else
+            echo "WARNING: ${name} is not a file and is not copied back" >&2
+        fi
+    done
+fi
 
 echo
 echo "--- Tensor fitting and metric extraction complete! ---"
