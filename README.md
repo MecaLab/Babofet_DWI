@@ -370,6 +370,9 @@ Where it goes:
 | `derivatives/csd/sub-X/ses-Y/dwi/sub-X_ses-Y_model-csd_param-fod_dwimap.json` | BIDS sidecar (BEP016) of the FOD: model, response, mask, versions of this code and of MRtrix, pointer to the record |
 | `derivatives/{svrtk,mrtrix,csd}/dataset_description.json` | `GeneratedBy` gains one entry per code version that wrote into the dataset |
 
+The JSON files get the same permissions as the other outputs: those that the umask of the job
+(or a default ACL of the folder) leaves to a new file.
+
 The run **refuses to start when the pipeline has uncommitted changes** (file-mode changes and
 untracked files are ignored), so that every output can be traced to a commit. To run anyway, set
 `BABOFET_ALLOW_DIRTY=1`; the record and the version string then say `dirty`.
@@ -388,6 +391,11 @@ untracked files are ignored), so that every output can be traced to a commit. To
 - Sessions processed by an earlier version have their FOD and response only in the working
   folder (`*_fod_csd.{mif,nii.gz}`, `*_response_tournier.txt`). Running step 6 again writes
   them to `derivatives/csd`.
+- Earlier versions wrote the JSON files (provenance records, sidecars,
+  `dataset_description.json`) readable by their owner only (mode 600,
+  [#22](https://github.com/MecaLab/Babofet_DWI/issues/22)). A file that a later run writes again
+  gets the usual permissions; for the others, their owner can let the group read them once:
+  `find /path/to/derivatives -name '*.json' -perm 600 -exec chmod g+r {} +`.
 - The run exclusions (`EXCLUDE_RUNS`) and the segmentation propagated in step 7 are not yet
   versioned per session: [#9](https://github.com/MecaLab/Babofet_DWI/issues/9).
 - The working folder keeps about 13 GB per session:
