@@ -76,9 +76,12 @@ TENSOR_MIF="${OUTPUT_DIR}/${SESSION_BASENAME}_tensor.mif"
 TENSOR_NII="${OUTPUT_DIR}/${SESSION_BASENAME}_tensor.nii.gz"
 
 
+CSD_LMAX=6
 RESPONSE_TXT="${OUTPUT_DIR}/${SESSION_BASENAME}_response_tournier.txt"
-FOD_MIF="${OUTPUT_DIR}/${SESSION_BASENAME}_fod_csd.mif"
 FOD_NII="${OUTPUT_DIR}/${SESSION_BASENAME}_fod_csd.nii.gz"
+# Derivatives (names of BIDS BEP016, diffusion derivatives): the FOD, its JSON sidecar, and
+# the response in MRtrix text format
+CSD_DERIVATIVE="${DERIVATIVES_OUTPUT_DIR_CSD}/${SESSION_BASENAME_NODIR}_model-csd_param-fod"
 
 echo "--- Starting tensor fitting and metric extraction ---"
 
@@ -192,27 +195,52 @@ echo "STEP 7.7: Estimating response function and FODs via CSD..."
 # the pipes it runs, an uncompressed copy of the DWI)
 dwi2response tournier \
     "${RECON_DWI}" "${RESPONSE_TXT}" \
-    -lmax 6 \
+    -lmax "${CSD_LMAX}" \
     -grad "${BASE_GRAD_FILE}" \
     -mask "${OUTPUT_DIR}/${SESSION_BASENAME}_T2_mask.nii.gz" \
     -scratch "${OUTPUT_DIR}" \
     -nthreads 64 -force
 
-# Estimate Fiber Orientation Distributions using CSD
+# Estimate Fiber Orientation Distributions using CSD (written as NIfTI only: MRtrix reads it)
 dwi2fod csd \
     "${RECON_DWI}" \
     "${RESPONSE_TXT}" \
-    "${FOD_MIF}" \
-    -lmax 6 \
+    "${FOD_NII}" \
+    -lmax "${CSD_LMAX}" \
     -grad "${BASE_GRAD_FILE}" \
     -mask "${OUTPUT_DIR}/${SESSION_BASENAME}_T2_mask.nii.gz" \
     -nthreads 64 -force
 
-mrconvert \
-    "${FOD_MIF}" \
-    "${FOD_NII}" \
-    -force
-echo "FOD estimation complete. Output saved to ${FOD_MIF}"
+# Derivatives: the FOD and the response, and a JSON sidecar following BIDS BEP016 (diffusion
+# derivatives): SH basis and degree, non-negativity, response coefficients (one list per shell,
+# the rows of the MRtrix file), the mask, and the versions of this code and of MRtrix
+cp "${FOD_NII}" "${CSD_DERIVATIVE}_dwimap.nii.gz"
+cp "${RESPONSE_TXT}" "${CSD_DERIVATIVE}_response.txt"
+RESPONSE_COEFFICIENTS=$(awk '!/^#/ && NF {
+        row = ""; for (i = 1; i <= NF; i++) row = row (i > 1 ? ", " : "") $i
+        rows = rows (n++ ? ", " : "") "[" row "]"
+    } END { print "[" rows "]" }' "${RESPONSE_TXT}")
+MRTRIX_VERSION=$(dwi2fod -version | awk 'NR == 1 {print $3}')
+FOD_DESCRIPTION="Fibre orientation distribution (FOD): spherical-harmonic coefficients, on the"
+FOD_DESCRIPTION+=" grid of ${SESSION_BASENAME_NODIR}_rec-svrtk_dwi.nii.gz (derivatives/svrtk)."
+FOD_MODEL='{"Description": "Single-shell constrained spherical deconvolution (MRtrix3 dwi2fod'
+FOD_MODEL+=' csd) of the b=1000 volumes of the reconstructed DWI; response estimated on the same'
+FOD_MODEL+=" session with dwi2response tournier, lmax ${CSD_LMAX}.\"}"
+FOD_ENCODING='{"Type": "sh", "EncodingAxis": 3, "Reference": "xyz",'
+FOD_ENCODING+=" \"SphericalHarmonicBasis\": \"mrtrix3\", \"SphericalHarmonicDegree\": ${CSD_LMAX}}"
+FOD_MASK="Fit inside the T2 reconstruction registered to the mean DWI (FLIRT, 6 degrees of"
+FOD_MASK+=" freedom) and thresholded at 20; the FOD is zero outside."
+python3 scripts/provenance.py sidecar --file "${PROVENANCE_FILE:-}" \
+    --out "${CSD_DERIVATIVE}_dwimap.json" \
+    --set "Description=${FOD_DESCRIPTION}" \
+          "Model=${FOD_MODEL}" \
+          "OrientationEncoding=${FOD_ENCODING}" \
+          "NonNegativity=constrained" \
+          "ResponseFunction={\"Type\": \"zsh\", \"Coefficients\": ${RESPONSE_COEFFICIENTS}}" \
+          "Mask=${FOD_MASK}" \
+    --generated-by "MRtrix3=${MRTRIX_VERSION}" \
+    --provenance-ref "../${SESSION_BASENAME_NODIR}_desc-babofetdwi_provenance.json"
+echo "FOD estimation complete. Output saved to ${CSD_DERIVATIVE}_dwimap.nii.gz"
 
 # --- Copy the outputs back to the working folder ---
 if [ -n "${LOCAL_WORK_DIR}" ]; then
