@@ -73,7 +73,9 @@ removed, also when the step fails. The scratch folder of `dwi2response` goes to 
 `LOCAL_SPACE_FACTOR` (18) times the size of the compressed DWI reconstruction
 (`*_DWI_SVR_in_T2_space.nii.gz`): about 25 GB for a 1.4 GB file. With less free space, or with
 `BABOFET_LOCAL_DIR` empty, it works in the working folder as before and says so in the log. The
-outputs are the same either way.
+outputs are the same either way, except in the headers of the `.mif` files: MRtrix records there
+the commands that wrote them (`mrinfo -property command_history`), with the paths of the local
+folder.
 
 ### Step 1 details
 
