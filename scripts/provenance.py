@@ -33,7 +33,7 @@ import shutil
 import socket
 import subprocess
 import sys
-import tempfile
+import uuid
 
 PIPELINE_NAME = "Babofet_DWI"
 CODE_URL = "https://github.com/MecaLab/Babofet_DWI"
@@ -70,10 +70,17 @@ def read_json(path):
 
 
 def write_json(path, data):
-    """Atomic write: temporary file in the same folder, then rename."""
+    """Atomic write: temporary file in the same folder, then rename.
+
+    The temporary file is created with mode 666, which the umask (or a default ACL of the
+    folder) reduces as for any file the pipeline writes, so the group can read the JSON
+    files as it reads the images next to them. tempfile.mkstemp would create it with mode
+    600, kept by the rename (#22).
+    """
     folder = os.path.dirname(os.path.abspath(path))
     os.makedirs(folder, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".tmp_", suffix=".json", dir=folder)
+    tmp = os.path.join(folder, ".tmp_{}.json".format(uuid.uuid4().hex))
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
     try:
         with os.fdopen(fd, "w") as f:
             json.dump(data, f, indent=2, sort_keys=False)
