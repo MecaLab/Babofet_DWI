@@ -39,11 +39,13 @@ export OUTPUT_DIR=${OUTPUT_TMP_DIR}/${SUBJECT_ID}/${SESSION_ID}
 export DERIVATIVES_OUTPUT_DIR_SVRTK="${DERIVATIVES_DIR}/svrtk/${SUBJECT_ID}/${SESSION_ID}/dwi"
 export DERIVATIVES_OUTPUT_DIR_SVRTK_XFM="${DERIVATIVES_DIR}/svrtk/${SUBJECT_ID}/${SESSION_ID}/xfm"
 export DERIVATIVES_OUTPUT_DIR_MRTRIX="${DERIVATIVES_DIR}/mrtrix/${SUBJECT_ID}/${SESSION_ID}/dwi"
+export DERIVATIVES_OUTPUT_DIR_CSD="${DERIVATIVES_DIR}/csd/${SUBJECT_ID}/${SESSION_ID}/dwi"
 
 mkdir -p "${OUTPUT_DIR}"
 mkdir -p "${DERIVATIVES_OUTPUT_DIR_SVRTK}"
 mkdir -p "${DERIVATIVES_OUTPUT_DIR_SVRTK_XFM}"
 mkdir -p "${DERIVATIVES_OUTPUT_DIR_MRTRIX}"
+mkdir -p "${DERIVATIVES_OUTPUT_DIR_CSD}"
 
 
 export detected_stacks=( $(ls "${SESSION_RAW_DATA_DIR}"/${SUBJECT_ID}_${SESSION_ID}_*run-*_dwi.nii.gz 2>/dev/null | sort) )
@@ -61,6 +63,7 @@ export PROVENANCE_FILE="${OUTPUT_DIR}/${SESSION_BASENAME_NODIR}_provenance.json"
 PROVENANCE_NAME="${SESSION_BASENAME_NODIR}_desc-babofetdwi_provenance.json"
 PROVENANCE_COPY_SVRTK="${DERIVATIVES_DIR}/svrtk/${SUBJECT_ID}/${SESSION_ID}/${PROVENANCE_NAME}"
 PROVENANCE_COPY_MRTRIX="${DERIVATIVES_DIR}/mrtrix/${SUBJECT_ID}/${SESSION_ID}/${PROVENANCE_NAME}"
+PROVENANCE_COPY_CSD="${DERIVATIVES_DIR}/csd/${SUBJECT_ID}/${SESSION_ID}/${PROVENANCE_NAME}"
 
 PROVENANCE_OPTIONS=()
 if [ "${BABOFET_ALLOW_DIRTY:-0}" = "1" ]; then
@@ -102,10 +105,11 @@ close_provenance() {  # on exit, success or failure: close the record and copy i
     fi
     provenance end --file "${PROVENANCE_FILE}" --status "${status}" ${extra[@]+"${extra[@]}"} \
         --outputs "${DERIVATIVES_OUTPUT_DIR_SVRTK}" "${DERIVATIVES_OUTPUT_DIR_SVRTK_XFM}" \
-                  "${DERIVATIVES_OUTPUT_DIR_MRTRIX}" \
-        --copy-to "${PROVENANCE_COPY_SVRTK}" "${PROVENANCE_COPY_MRTRIX}" \
+                  "${DERIVATIVES_OUTPUT_DIR_MRTRIX}" "${DERIVATIVES_OUTPUT_DIR_CSD}" \
+        --copy-to "${PROVENANCE_COPY_SVRTK}" "${PROVENANCE_COPY_MRTRIX}" "${PROVENANCE_COPY_CSD}" \
         --dataset "${DERIVATIVES_DIR}/svrtk=svrtk pipeline" \
                   "${DERIVATIVES_DIR}/mrtrix=mrtrix (Babofet_DWI tensor fit)" \
+                  "${DERIVATIVES_DIR}/csd=csd (Babofet_DWI constrained spherical deconvolution)" \
         || echo "provenance: could not close the record ${PROVENANCE_FILE}" >&2
     exit "${code}"
 }

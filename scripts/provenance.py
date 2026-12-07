@@ -18,7 +18,8 @@ as the run goes:
              written by this run, a flag for those that are not), copy the record
              next to the derivatives, and add this version to the GeneratedBy list
              of the derivative datasets' dataset_description.json.
-    sidecar  write a BIDS JSON sidecar with fixed fields plus the code version.
+    sidecar  write a BIDS JSON sidecar with fixed fields plus the code version (and the
+             versions of other software that made the file, with --generated-by).
 
 Exit codes: 0 ok, 2 usage error, 3 refused (dirty working tree).
 """
@@ -392,6 +393,10 @@ def cmd_sidecar(a):
         try:
             data[key] = json.loads(value)
         except ValueError:
+            if value.lstrip().startswith(("{", "[")):
+                # meant as a JSON object or list: do not keep it as text
+                sys.stderr.write("provenance: sidecar value of {} is not valid JSON: {}\n".format(key, value))
+                return 2
             data[key] = value
     try:
         pipeline = read_json(a.file)["Pipeline"]
@@ -402,6 +407,9 @@ def cmd_sidecar(a):
         pipeline = {"Commit": None}
     data["GeneratedBy"] = [{"Name": PIPELINE_NAME, "Version": version_string(pipeline),
                             "CodeURL": CODE_URL, "Commit": pipeline.get("Commit")}]
+    for item in a.generated_by:
+        name, _, version = item.partition("=")
+        data["GeneratedBy"].append({"Name": name, "Version": version})
     if a.provenance_ref:
         data["Provenance"] = a.provenance_ref
     write_json(a.out, data)
@@ -446,6 +454,8 @@ def main(argv=None):
     s.add_argument("--out", required=True)
     s.add_argument("--set", nargs="*", default=[], help="KEY=VALUE (VALUE parsed as JSON if possible)")
     s.add_argument("--provenance-ref", help="path of the provenance copy, relative to the sidecar")
+    s.add_argument("--generated-by", nargs="*", default=[],
+                   help="NAME=VERSION of other software that made the file, added to GeneratedBy")
 
     a = p.parse_args(argv)
     commands = {"start": cmd_start, "step": cmd_step, "note": cmd_note, "end": cmd_end,

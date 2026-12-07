@@ -142,11 +142,21 @@ When the brain-only T2 is missing, step 4 builds it from
 | `derivatives/mrtrix/sub-X/ses-Y/dwi/sub-X_ses-Y_{FA,MD,AD,RD}.nii.gz` | 6 | tensor metrics |
 | `derivatives/mrtrix/sub-X/ses-Y/dwi/sub-X_ses-Y_colFA.nii.gz` | 6 | principal eigenvector modulated by FA |
 | `derivatives/mrtrix/sub-X/ses-Y/dwi/sub-X_ses-Y_tensor.nii.gz` | 6 | diffusion tensor |
-| `derivatives/{svrtk,mrtrix}/sub-X/ses-Y/sub-X_ses-Y_desc-babofetdwi_provenance.json` | all | provenance record of the run (see [Provenance](#provenance)) |
+| `derivatives/csd/sub-X/ses-Y/dwi/sub-X_ses-Y_model-csd_param-fod_dwimap.{nii.gz,json}` | 6 | fibre orientation distribution (FOD) from constrained spherical deconvolution: spherical-harmonic coefficients (MRtrix3 basis, lmax 6, 28 volumes) on the grid of the reconstructed DWI; the sidecar gives the basis, the response, the mask and the versions |
+| `derivatives/csd/sub-X/ses-Y/dwi/sub-X_ses-Y_model-csd_param-fod_response.txt` | 6 | single-fibre response (`dwi2response tournier`) in MRtrix text format: zonal coefficients of degree 0, 2, 4 and 6 at b=1000 |
+| `derivatives/{svrtk,mrtrix,csd}/sub-X/ses-Y/sub-X_ses-Y_desc-babofetdwi_provenance.json` | all | provenance record of the run (see [Provenance](#provenance)) |
 
-The response function and the CSD FODs (`*_response_tournier.txt`, `*_fod_csd.{mif,nii.gz}`)
-are only in the working folder `derivatives/intermediate/svrtk/sub-X/ses-Y/` for now
-([#8](https://github.com/MecaLab/Babofet_DWI/issues/8)).
+**CSD outputs.** Their names follow BEP016, the BIDS extension proposal for diffusion
+derivatives (a draft: [diffusion derivatives](https://bids-specification.readthedocs.io/en/bep016/derivatives/diffusion-derivatives.html)).
+The JSON sidecar of the FOD holds the fields it defines (`Model`, `OrientationEncoding` with
+the basis `mrtrix3` and the degree, `NonNegativity`, and `ResponseFunction`: type `zsh`, one
+list of zonal coefficients per shell), plus the mask of the fit (`Mask`) and the versions of
+this code and of MRtrix (`GeneratedBy`). MRtrix reads the FOD as it is (`tckgen`, `fod2fixel`,
+...), and `dwi2fod` reads the response file. The reconstructed signal is a spherical-harmonic
+series of order 4 (step 5), so the coefficients of degree 6 of the FOD come only from the
+non-negativity constraint of the deconvolution. The FOD is in the space of the DWI, like the
+tensor maps. In the working folder, step 6 keeps the FOD as NIfTI only (`*_fod_csd.nii.gz`,
+no `.mif`) and the response as `*_response_tournier.txt`.
 
 ## Requirements
 
@@ -355,9 +365,10 @@ Where it goes:
 | file | content |
 |---|---|
 | `derivatives/intermediate/svrtk/sub-X/ses-Y/sub-X_ses-Y_provenance.json` | the record, updated during the run |
-| `derivatives/{svrtk,mrtrix}/sub-X/ses-Y/sub-X_ses-Y_desc-babofetdwi_provenance.json` | copies, written at the end (success or failure) |
+| `derivatives/{svrtk,mrtrix,csd}/sub-X/ses-Y/sub-X_ses-Y_desc-babofetdwi_provenance.json` | copies, written at the end (success or failure) |
 | `derivatives/svrtk/sub-X/ses-Y/dwi/sub-X_ses-Y_rec-svrtk_dwi.json` | BIDS sidecar: `SkullStripped`, code version, pointer to the record |
-| `derivatives/{svrtk,mrtrix}/dataset_description.json` | `GeneratedBy` gains one entry per code version that wrote into the dataset |
+| `derivatives/csd/sub-X/ses-Y/dwi/sub-X_ses-Y_model-csd_param-fod_dwimap.json` | BIDS sidecar (BEP016) of the FOD: model, response, mask, versions of this code and of MRtrix, pointer to the record |
+| `derivatives/{svrtk,mrtrix,csd}/dataset_description.json` | `GeneratedBy` gains one entry per code version that wrote into the dataset |
 
 The run **refuses to start when the pipeline has uncommitted changes** (file-mode changes and
 untracked files are ignored), so that every output can be traced to a commit. To run anyway, set
@@ -374,8 +385,9 @@ untracked files are ignored), so that every output can be traced to a commit. To
   with TOPUP), and its field was too strong by the voxel size along the phase encoding (the
   displacement in mm was used as if in voxels). Stacks corrected this way by an earlier version
   must be processed again.
-- The CSD FODs and response stay in the working folder:
-  [#8](https://github.com/MecaLab/Babofet_DWI/issues/8).
+- Sessions processed by an earlier version have their FOD and response only in the working
+  folder (`*_fod_csd.{mif,nii.gz}`, `*_response_tournier.txt`). Running step 6 again writes
+  them to `derivatives/csd`.
 - The run exclusions (`EXCLUDE_RUNS`) and the segmentation propagated in step 7 are not yet
   versioned per session: [#9](https://github.com/MecaLab/Babofet_DWI/issues/9).
 - The working folder keeps about 13 GB per session:
