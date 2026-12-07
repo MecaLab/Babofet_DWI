@@ -4,6 +4,16 @@ RAWDATA_DIR=${BABOFET_BIDS_DIR}/sourcedata/raw
 DERIVATIVES_DIR=${BABOFET_BIDS_DIR}/derivatives
 OUTPUT_TMP_DIR=${DERIVATIVES_DIR}/intermediate/svrtk
 
+# Step 6 reads and writes multi-GB files: it works in a folder created under this directory
+# (the node's local disk), then copies its outputs back to the working folder. Set it empty
+# (BABOFET_LOCAL_DIR=) to work in the working folder. Can be overridden from the shell.
+BABOFET_LOCAL_DIR="${BABOFET_LOCAL_DIR-${TMPDIR:-/tmp}}"
+# Free space step 6 needs there, as a multiple of the size of its DWI input (compressed):
+# about 17, estimated from the file sizes of the largest session seen (inputs, outputs, and the
+# uncompressed copies made by dwi2response). With less free space, step 6 works in the
+# working folder.
+LOCAL_SPACE_FACTOR=18
+
 
 # --------- Reconstruction ---------
 SVR_B0_RESOLUTION="0.5"      # Isotropic resolution for b0 SVR

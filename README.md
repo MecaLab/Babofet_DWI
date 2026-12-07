@@ -61,6 +61,22 @@ says `failed` and names the step (see [Provenance](#provenance)). Steps 1a to 5 
 they find no stack to process in the working folder (steps 1a, 4 and 5 then say so in the log;
 steps 2, 3a and 3b stop without a message).
 
+**Step 6 works on the node's local disk.** It reads and writes multi-GB files (the uncompressed
+final DWI alone takes about 6 GB for the largest sessions). On the shared storage of the INT
+cluster (NFS 4.1 with pNFS), such accesses have stalled for days: an MRtrix process waits on the
+filesystem, the job keeps its node and nothing moves in the log
+([#19](https://github.com/MecaLab/Babofet_DWI/issues/19)). Step 6 therefore creates a folder
+under `BABOFET_LOCAL_DIR` (by default `$TMPDIR`, or `/tmp`), copies its five inputs there, runs
+there, and copies its outputs back to the working folder at the end; the local folder is then
+removed, also when the step fails. The scratch folder of `dwi2response` goes to the same folder
+(`-scratch`), and with it the temporary files of the pipes it runs. The step needs there
+`LOCAL_SPACE_FACTOR` (18) times the size of the compressed DWI reconstruction
+(`*_DWI_SVR_in_T2_space.nii.gz`): about 25 GB for a 1.4 GB file. With less free space, or with
+`BABOFET_LOCAL_DIR` empty, it works in the working folder as before and says so in the log. The
+outputs are the same either way, except in the headers of the `.mif` files: MRtrix records there
+the commands that wrote them (`mrinfo -property command_history`), with the paths of the local
+folder.
+
 ### Step 1 details
 
 - **Distortion correction, per stack.** TOPUP is used when the reverse phase-encoding
@@ -136,6 +152,9 @@ are only in the working folder `derivatives/intermediate/svrtk/sub-X/ses-Y/` for
 
 - Linux, bash. One session uses up to 64 threads and takes several hours; the provided Slurm
   script asks for 250 GB of memory.
+- Free space on the node's local disk for step 6: 18 times the size of the compressed DWI
+  reconstruction, about 25 GB for the largest sessions (see
+  [Pipeline steps](#pipeline-steps)).
 - Tools on the `$PATH` (at INT, through the modules of `config/env_setup.sh`). The run stops if
   a version differs from the one below (see [Configuration](#configuration)):
 
@@ -237,6 +256,8 @@ and prints what is missing. Every run does both before the first step.
 | `RAWDATA_DIR` | raw data | `${BABOFET_BIDS_DIR}/sourcedata/raw` |
 | `DERIVATIVES_DIR` | derivatives (inputs and outputs) | `${BABOFET_BIDS_DIR}/derivatives` |
 | `OUTPUT_TMP_DIR` | working folder of each session | `${DERIVATIVES_DIR}/intermediate/svrtk` |
+| `BABOFET_LOCAL_DIR` | where step 6 creates its local work folder; empty: step 6 works in the working folder. Can be set from the shell | `$TMPDIR`, or `/tmp` |
+| `LOCAL_SPACE_FACTOR` | free space step 6 needs there, in multiples of the size of the compressed DWI reconstruction | 18 |
 | `SVR_B0_RESOLUTION`, `SVR_B0_ITERATIONS` | b=0 super-resolution | 0.5 mm, 6 |
 | `SVR_B1000_RESOLUTION`, `SVR_B1000_ITERATIONS` | b=1000 super-resolution | 0.5 mm, 6 |
 | `SVR_DWI_RESOLUTION`, `SVR_DWI_ITERATIONS`, `SVR_DWI_SH_ORDER`, `SVR_DWI_BVAL` | DWI super-resolution | 0.5 mm, 10, 4, 1000 |
@@ -304,6 +325,7 @@ stay listed under `PreviousRuns`.
 | `BABOFET_DWI_ENV=<name or path>` | use another conda environment than the one of `config/config.sh` |
 | `BABOFET_ALLOW_DIRTY=1` | run even though the clone has uncommitted changes (recorded as dirty) |
 | `BABOFET_ALLOW_VERSION_MISMATCH=1` | run even though a tool or Python package differs from the expected version (recorded) |
+| `BABOFET_LOCAL_DIR=<folder>` | where step 6 creates its local work folder (default `$TMPDIR`, or `/tmp`); empty (`BABOFET_LOCAL_DIR=`): step 6 works in the working folder |
 
 For example: `BABOFET_ALLOW_DIRTY=1 bash 00_run_pipeline.sh sub-Aziza ses-01`.
 
@@ -358,6 +380,8 @@ untracked files are ignored), so that every output can be traced to a commit. To
   versioned per session: [#9](https://github.com/MecaLab/Babofet_DWI/issues/9).
 - The working folder keeps about 13 GB per session:
   [#10](https://github.com/MecaLab/Babofet_DWI/issues/10).
+- Only step 6 works on the node's local disk. Steps 1 and 5 also read and write large files on
+  the shared storage, and copying the inputs and outputs of step 6 still goes through it.
 
 ## Repository layout
 
