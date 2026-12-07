@@ -48,7 +48,18 @@ EXPECTED_MRTRIX_VERSION="3.0.8"
 EXPECTED_FSL_VERSION="6.0.7.19"
 EXPECTED_ANTS_VERSION="2.6.4"
 
+# --------- Choices that change the outputs (see README, Configuration) ---------
+# Raw runs left out of the reconstruction: a tab-separated table kept with the data, not in
+# this repository, since it names subjects (columns run, reason, date, decided_by; see
+# scripts/exclude_runs.py). The run stops if the table is missing or invalid. Empty
+# (EXCLUDE_RUNS_FILE=): no run is left out. The provenance record keeps the table's text.
+EXCLUDE_RUNS_FILE="${BABOFET_BIDS_DIR}/code/babofet_dwi/exclude_runs.tsv"
+
+# Tissue segmentation of the T2 that step 7 brings into DWI space:
+#   manualseg  the manually corrected segmentation, derivatives/manualseg (step 7 stops with
+#              an error if the session has none; the run warns at its start)
+#   longiseg   the automatic segmentation, derivatives/longiseg
+TISSUE_SEGMENTATION_SOURCE=manualseg
+
 # --------- Other Parameters ---------
 NTHR=64
-
-export EXCLUDE_RUNS=("sub-Aziza_ses-01_dir-AP_run-05" "sub-Aziza_ses-01_dir-AP_run-06")

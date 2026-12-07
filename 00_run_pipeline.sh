@@ -32,7 +32,62 @@ export SESSION_FMAP_DATA_DIR="${RAWDATA_DIR}/${SUBJECT_ID}/${SESSION_ID}/fmap"
 export T2W_RECONSTRUCTED="${DERIVATIVES_DIR}/niftymic/${SUBJECT_ID}/${SESSION_ID}/anat/${SUBJECT_ID}_${SESSION_ID}_rec-niftymic_desc-brain_T2w.nii.gz"
 export T2W_RECONSTRUCTED_BG="${DERIVATIVES_DIR}/niftymic/${SUBJECT_ID}/${SESSION_ID}/anat/${SUBJECT_ID}_${SESSION_ID}_rec-niftymic_desc-brainbg_T2w.nii.gz"
 export T2W_RECONSTRUCTED_MASK="${DERIVATIVES_DIR}/niftymic/${SUBJECT_ID}/${SESSION_ID}/anat/${SUBJECT_ID}_${SESSION_ID}_rec-niftymic_desc-brain_mask.nii.gz"
-export T2W_RECONSTRUCTED_TISSUES="${DERIVATIVES_DIR}/longiseg/${SUBJECT_ID}/${SESSION_ID}/anat/${SUBJECT_ID}_${SESSION_ID}_desc-longiseg_dseg.nii.gz"
+
+# --- Tissue segmentation brought into DWI space by step 7 (TISSUE_SEGMENTATION_SOURCE) ---
+# Found here, so that a missing one shows at the start of the log; step 7 stops with the
+# error. derivatives/manualseg spells its files two ways: ..._dseg_manual and ..._dseg-manual.
+SEG_PREFIX="${SUBJECT_ID}_${SESSION_ID}_desc-longiseg_dseg"
+T2W_RECONSTRUCTED_TISSUES=""
+TISSUE_SEGMENTATION_PROBLEM=""
+case "${TISSUE_SEGMENTATION_SOURCE}" in
+    manualseg)
+        SEG_DIR="${DERIVATIVES_DIR}/manualseg/${SUBJECT_ID}/${SESSION_ID}/anat"
+        SEG_FOUND=()
+        for f in "${SEG_DIR}/${SEG_PREFIX}_manual.nii.gz" "${SEG_DIR}/${SEG_PREFIX}-manual.nii.gz"; do
+            if [ -f "$f" ]; then
+                SEG_FOUND+=("$f")
+            fi
+        done
+        if [ "${#SEG_FOUND[@]}" -eq 0 ]; then
+            TISSUE_SEGMENTATION_PROBLEM="no manual segmentation ${SEG_PREFIX}_manual.nii.gz (or ${SEG_PREFIX}-manual.nii.gz) in ${SEG_DIR}"
+        elif [ "${#SEG_FOUND[@]}" -eq 2 ] && ! cmp -s "${SEG_FOUND[0]}" "${SEG_FOUND[1]}"; then
+            TISSUE_SEGMENTATION_PROBLEM="two different manual segmentations in ${SEG_DIR}: $(basename "${SEG_FOUND[0]}") and $(basename "${SEG_FOUND[1]}")"
+        else
+            T2W_RECONSTRUCTED_TISSUES="${SEG_FOUND[0]}"
+        fi
+        ;;
+    longiseg)
+        T2W_RECONSTRUCTED_TISSUES="${DERIVATIVES_DIR}/longiseg/${SUBJECT_ID}/${SESSION_ID}/anat/${SEG_PREFIX}.nii.gz"
+        if [ ! -f "${T2W_RECONSTRUCTED_TISSUES}" ]; then
+            TISSUE_SEGMENTATION_PROBLEM="no LongiSeg segmentation ${T2W_RECONSTRUCTED_TISSUES}"
+            T2W_RECONSTRUCTED_TISSUES=""
+        fi
+        ;;
+    *)
+        echo "ERROR: TISSUE_SEGMENTATION_SOURCE in config/config.sh must be manualseg or longiseg, not '${TISSUE_SEGMENTATION_SOURCE}'" >&2
+        exit 1
+        ;;
+esac
+if [ -n "${TISSUE_SEGMENTATION_PROBLEM}" ]; then
+    TISSUE_SEGMENTATION_PROBLEM+=" (TISSUE_SEGMENTATION_SOURCE=${TISSUE_SEGMENTATION_SOURCE}, config/config.sh)"
+    echo "WARNING: ${TISSUE_SEGMENTATION_PROBLEM}: step 7 will stop." >&2
+fi
+export T2W_RECONSTRUCTED_TISSUES TISSUE_SEGMENTATION_SOURCE TISSUE_SEGMENTATION_PROBLEM
+
+# --- Raw runs left out (EXCLUDE_RUNS_FILE): the table is checked whole, the run stops if
+# it is missing or invalid. Step 1 skips the runs of EXCLUDED_RUNS (space-separated).
+EXCLUDED_RUNS_TABLE=""
+if [ -n "${EXCLUDE_RUNS_FILE}" ]; then
+    EXCLUDED_RUNS_TABLE=$(python3 scripts/exclude_runs.py "${EXCLUDE_RUNS_FILE}" \
+                                  --session "${SUBJECT_ID}_${SESSION_ID}") || exit 1
+fi
+EXCLUDED_RUNS=""
+while IFS=$'\t' read -r run _; do
+    if [ -n "${run}" ]; then
+        EXCLUDED_RUNS+="${run} "
+    fi
+done <<< "${EXCLUDED_RUNS_TABLE}"
+export EXCLUDED_RUNS="${EXCLUDED_RUNS% }"
 
 
 export OUTPUT_DIR=${OUTPUT_TMP_DIR}/${SUBJECT_ID}/${SESSION_ID}
@@ -74,12 +129,19 @@ while IFS= read -r f; do
     PROVENANCE_INPUTS+=("$f")
 done < <(ls "${SESSION_RAW_DATA_DIR}"/${SUBJECT_ID}_${SESSION_ID}_*run-*_dwi.* \
             "${SESSION_FMAP_DATA_DIR}"/* 2>/dev/null | sort)
-PROVENANCE_INPUTS+=("${T2W_RECONSTRUCTED}" "${T2W_RECONSTRUCTED_MASK}" "${T2W_RECONSTRUCTED_TISSUES}")
+PROVENANCE_INPUTS+=("${T2W_RECONSTRUCTED}" "${T2W_RECONSTRUCTED_MASK}")
+if [ -n "${T2W_RECONSTRUCTED_TISSUES}" ]; then
+    PROVENANCE_INPUTS+=("${T2W_RECONSTRUCTED_TISSUES}")
+fi
+PROVENANCE_CONFIG=("${PIPELINE_DIR}/config/config.sh" "${PIPELINE_DIR}/config/env_setup.sh")
+if [ -n "${EXCLUDE_RUNS_FILE}" ]; then
+    PROVENANCE_CONFIG+=("${EXCLUDE_RUNS_FILE}")
+fi
 
 provenance start --file "${PROVENANCE_FILE}" --pipeline-dir "${PIPELINE_DIR}" \
     --subject "${SUBJECT_ID}" --session "${SESSION_ID}" \
     ${PROVENANCE_OPTIONS[@]+"${PROVENANCE_OPTIONS[@]}"} \
-    --config "${PIPELINE_DIR}/config/config.sh" "${PIPELINE_DIR}/config/env_setup.sh" \
+    --config "${PROVENANCE_CONFIG[@]}" \
     --container "${mirtk_path}" "${svrtk_path}" \
     --input "${PROVENANCE_INPUTS[@]}"
 
@@ -117,6 +179,18 @@ trap close_provenance EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
 
+# the excluded runs of the session, with their reasons, under "Runs" of the record
+while IFS=$'\t' read -r run reason date decided_by; do
+    if [ -n "${run}" ]; then
+        if [ ! -f "${SESSION_RAW_DATA_DIR}/${run}_dwi.nii.gz" ]; then
+            echo "WARNING: excluded run ${run} has no raw file ${SESSION_RAW_DATA_DIR}/${run}_dwi.nii.gz" >&2
+        fi
+        provenance note --file "${PROVENANCE_FILE}" --run "${run}" --set "Excluded=true" \
+            "ExclusionReason=${reason}" "ExclusionDate=${date}" "ExclusionDecidedBy=${decided_by}" \
+            || echo "WARNING: could not write to the provenance record ${PROVENANCE_FILE}" >&2
+    fi
+done <<< "${EXCLUDED_RUNS_TABLE}"
+
 # --- Execute Pipeline Steps ---
 
 echo "========================================="
@@ -124,7 +198,8 @@ echo "STARTING BABOFET DWI PIPELINE"
 echo "========================================="
 echo "Subject: ${SUBJECT_ID}"
 echo "Session: ${SESSION_ID}"
-echo "Number of stacks: ${stack_count}"
+echo "Number of stacks: ${stack_count}, excluded: ${EXCLUDED_RUNS:-none}"
+echo "Tissue segmentation (${TISSUE_SEGMENTATION_SOURCE}): ${T2W_RECONSTRUCTED_TISSUES:-not found}"
 echo "-----------------------------------------"
 
 echo "STEP 1: Preprocessing individual DWI stacks..."
