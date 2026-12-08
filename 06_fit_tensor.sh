@@ -244,6 +244,13 @@ echo "FOD estimation complete. Output saved to ${CSD_DERIVATIVE}_dwimap.nii.gz"
 
 # --- Copy the outputs back to the working folder ---
 if [ -n "${LOCAL_WORK_DIR}" ]; then
+    if [ "${BABOFET_KEEP_TEMPORARIES}" = "0" ]; then
+        # the temporaries (scripts/temporaries.py) are deleted here rather than copied back
+        python3 scripts/temporaries.py clean --dir "${LOCAL_WORK_DIR}" \
+            --session-basename "${SESSION_BASENAME}" --file "${PROVENANCE_FILE:-}" \
+            --where "node local disk of step 6, not copied back" \
+            || echo "WARNING: some temporaries of ${LOCAL_WORK_DIR} are copied back" >&2
+    fi
     echo "Copying the outputs back to ${SHARED_OUTPUT_DIR} ($(du -sk "${LOCAL_WORK_DIR}" | awk '{printf "%.1f", $1 / 1048576}') GB in ${LOCAL_WORK_DIR})"
     for path in "${LOCAL_WORK_DIR}"/*; do
         name=$(basename "${path}")

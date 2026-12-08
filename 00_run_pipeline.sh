@@ -74,6 +74,16 @@ if [ -n "${TISSUE_SEGMENTATION_PROBLEM}" ]; then
 fi
 export T2W_RECONSTRUCTED_TISSUES TISSUE_SEGMENTATION_SOURCE TISSUE_SEGMENTATION_PROBLEM
 
+# --- Large temporaries of the working folder (BABOFET_KEEP_TEMPORARIES, config/config.sh) ---
+case "${BABOFET_KEEP_TEMPORARIES}" in
+    0) TEMPORARIES_TEXT="deleted at the end of a successful run (BABOFET_KEEP_TEMPORARIES=0)" ;;
+    1) TEMPORARIES_TEXT="kept (BABOFET_KEEP_TEMPORARIES=1)" ;;
+    *)
+        echo "ERROR: BABOFET_KEEP_TEMPORARIES must be 0 or 1, not '${BABOFET_KEEP_TEMPORARIES}'" >&2
+        exit 1
+        ;;
+esac
+
 # --- Raw runs left out (EXCLUDE_RUNS_FILE): the table is checked whole, the run stops if
 # it is missing or invalid. Step 1 skips the runs of EXCLUDED_RUNS (space-separated).
 EXCLUDED_RUNS_TABLE=""
@@ -200,6 +210,7 @@ echo "Subject: ${SUBJECT_ID}"
 echo "Session: ${SESSION_ID}"
 echo "Number of stacks: ${stack_count}, excluded: ${EXCLUDED_RUNS:-none}"
 echo "Tissue segmentation (${TISSUE_SEGMENTATION_SOURCE}): ${T2W_RECONSTRUCTED_TISSUES:-not found}"
+echo "Large temporaries: ${TEMPORARIES_TEXT}"
 echo "-----------------------------------------"
 
 echo "STEP 1: Preprocessing individual DWI stacks..."
@@ -245,6 +256,18 @@ echo "-----------------------------------------"
 echo "STEP 7: Propagating masks..."
 run_step 07_mask_propagation.sh
 echo "✅ STEP 7 complete."
+echo "-----------------------------------------"
+
+# --- Large temporaries: every step has succeeded, delete them (or, with
+# BABOFET_KEEP_TEMPORARIES=1, only list them); the record lists them with their sizes ---
+TEMPORARIES_OPTIONS=()
+if [ "${BABOFET_KEEP_TEMPORARIES}" = "1" ]; then
+    TEMPORARIES_OPTIONS+=(--keep)
+fi
+python3 "${PIPELINE_DIR}/scripts/temporaries.py" clean --dir "${OUTPUT_DIR}" \
+    --session-basename "${SESSION_BASENAME}" --file "${PROVENANCE_FILE}" \
+    ${TEMPORARIES_OPTIONS[@]+"${TEMPORARIES_OPTIONS[@]}"} \
+    || echo "WARNING: some temporaries of ${OUTPUT_DIR} were not deleted" >&2
 echo "-----------------------------------------"
 
 #echo "STEP 9: Tractography..."

@@ -78,6 +78,20 @@ outputs are the same either way, except in the headers of the `.mif` files: MRtr
 the commands that wrote them (`mrinfo -property command_history`), with the paths of the local
 folder.
 
+**Large temporaries are deleted at the end of the run.** About three quarters of a working
+folder (11.5 GB of 15.6 GB for a typical session) are files that no step reads again: the
+uncompressed DWI of step 6 (`*_dwi_final_with_b0.mif`, written only to export the gradients),
+copies of derivatives (`*_dwi_final_with_b0.nii.gz`, `*_tensor.mif`, `*_fod_csd.nii.gz`), and
+by-products of the SVRTK reconstructions (`recon4D.nii.gz`, `_simulated_signal.nii.gz`,
+`shCoeff0.nii.gz` to `shCoeff9.nii.gz`, and a few smaller ones). `scripts/temporaries.py` lists
+them, with the reason for each. With `BABOFET_KEEP_TEMPORARIES=0` (the default), the run deletes
+them once every step has succeeded; step 6, when it works on the node's local disk, deletes its
+own there instead of copying them back. When a step fails, the working folder keeps them all
+(except those of step 6 on the local disk, which are not copied back). Every step from 1a to 7
+can be run again afterwards: none of them reads one of these files without writing it first.
+The log lists the files with their sizes, and so does the provenance record (`Temporaries`).
+`BABOFET_KEEP_TEMPORARIES=1` keeps them, for example to look at a reconstruction.
+
 ### Step 1 details
 
 - **Excluded runs.** Step 1 skips the runs listed for the session in the table of run
@@ -161,8 +175,9 @@ this code and of MRtrix (`GeneratedBy`). MRtrix reads the FOD as it is (`tckgen`
 ...), and `dwi2fod` reads the response file. The reconstructed signal is a spherical-harmonic
 series of order 4 (step 5), so the coefficients of degree 6 of the FOD come only from the
 non-negativity constraint of the deconvolution. The FOD is in the space of the DWI, like the
-tensor maps. In the working folder, step 6 keeps the FOD as NIfTI only (`*_fod_csd.nii.gz`,
-no `.mif`) and the response as `*_response_tournier.txt`.
+tensor maps. In the working folder, step 6 writes the FOD as NIfTI only (`*_fod_csd.nii.gz`,
+no `.mif`; deleted at the end of the run by default, see [Pipeline steps](#pipeline-steps)) and
+the response as `*_response_tournier.txt`.
 
 ## Requirements
 
@@ -171,6 +186,8 @@ no `.mif`) and the response as `*_response_tournier.txt`.
 - Free space on the node's local disk for step 6: 18 times the size of the compressed DWI
   reconstruction, about 25 GB for the largest sessions (see
   [Pipeline steps](#pipeline-steps)).
+- Space on the shared storage: the working folder of a session grows to about 15 GB during the
+  run, and keeps about 4 GB after it (with `BABOFET_KEEP_TEMPORARIES=0`, the default).
 - Tools on the `$PATH` (at INT, through the modules of `config/env_setup.sh`). The run stops if
   a version differs from the one below (see [Configuration](#configuration)):
 
@@ -274,6 +291,7 @@ and prints what is missing. Every run does both before the first step.
 | `OUTPUT_TMP_DIR` | working folder of each session | `${DERIVATIVES_DIR}/intermediate/svrtk` |
 | `BABOFET_LOCAL_DIR` | where step 6 creates its local work folder; empty: step 6 works in the working folder. Can be set from the shell | `$TMPDIR`, or `/tmp` |
 | `LOCAL_SPACE_FACTOR` | free space step 6 needs there, in multiples of the size of the compressed DWI reconstruction | 18 |
+| `BABOFET_KEEP_TEMPORARIES` | large temporaries of the working folder (see [Pipeline steps](#pipeline-steps)): `0` deletes them at the end of a successful run, `1` keeps them. Can be set from the shell | `0` |
 | `SVR_B0_RESOLUTION`, `SVR_B0_ITERATIONS` | b=0 super-resolution | 0.5 mm, 6 |
 | `SVR_B1000_RESOLUTION`, `SVR_B1000_ITERATIONS` | b=1000 super-resolution | 0.5 mm, 6 |
 | `SVR_DWI_RESOLUTION`, `SVR_DWI_ITERATIONS`, `SVR_DWI_SH_ORDER`, `SVR_DWI_BVAL` | DWI super-resolution | 0.5 mm, 10, 4, 1000 |
@@ -374,6 +392,7 @@ stay listed under `PreviousRuns`.
 | `BABOFET_ALLOW_DIRTY=1` | run even though the clone has uncommitted changes (recorded as dirty) |
 | `BABOFET_ALLOW_VERSION_MISMATCH=1` | run even though a tool or Python package differs from the expected version (recorded) |
 | `BABOFET_LOCAL_DIR=<folder>` | where step 6 creates its local work folder (default `$TMPDIR`, or `/tmp`); empty (`BABOFET_LOCAL_DIR=`): step 6 works in the working folder |
+| `BABOFET_KEEP_TEMPORARIES=1` | keep the large temporaries of the working folder (default `0`: deleted at the end of a successful run); recorded |
 
 For example: `BABOFET_ALLOW_DIRTY=1 bash 00_run_pipeline.sh sub-Aziza ses-01`.
 
@@ -397,6 +416,9 @@ only):
   run, `Excluded` with the reason, date and author from the table;
 - the files of the session's derivative folders, with SHA-256 for those written by this run and
   `NotWrittenByThisRun` for the others (leftovers of earlier runs);
+- the large temporaries of the working folder, under `Temporaries`: each file with its size,
+  where it was (the working folder, or the node's local disk for step 6), and whether it was
+  deleted;
 - a summary of earlier runs of the same session (`PreviousRuns`).
 
 Where it goes:
@@ -438,8 +460,8 @@ untracked files are ignored), so that every output can be traced to a commit. To
   `find /path/to/derivatives -name '*.json' -perm 600 -exec chmod g+r {} +`.
 - Sessions processed by an earlier version had the automatic segmentation (LongiSeg) brought
   into DWI space, without a sidecar. Running step 7 again brings the manual one.
-- The working folder keeps about 13 GB per session:
-  [#10](https://github.com/MecaLab/Babofet_DWI/issues/10).
+- The working folders of sessions processed by an earlier version keep their large temporaries
+  (about 11.5 GB per session) until the session is run again.
 - Only step 6 works on the node's local disk. Steps 1 and 5 also read and write large files on
   the shared storage, and copying the inputs and outputs of step 6 still goes through it.
 
@@ -455,8 +477,8 @@ config/config.sh           paths, parameters, choices (run exclusions table, seg
                            environment name, expected tool versions
 config/env_setup.sh        module loads (INT cluster)
 scripts/                   helpers: nnU-Net brain mask, fieldmap check, reference-stack
-                           selection, padding, provenance, run exclusions, environment check,
-                           dependency download
+                           selection, padding, provenance, run exclusions, large temporaries,
+                           environment check, dependency download
 tools/                     c3d affine tool, identity transforms, nnU-Net model metadata
 images/                    figures of this README
 ```

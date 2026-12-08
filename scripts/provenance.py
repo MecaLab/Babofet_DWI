@@ -22,6 +22,9 @@ as the run goes:
     sidecar  write a BIDS JSON sidecar with fixed fields plus the code version (and the
              versions of other software that made the file, with --generated-by).
 
+scripts/temporaries.py adds to the record the large temporaries of the working folder,
+deleted or kept, under "Temporaries".
+
 Exit codes: 0 ok, 2 usage error, 3 refused (dirty working tree).
 """
 
@@ -200,7 +203,8 @@ def tools_info():
 
 def environment_info():
     keys = ["LOADEDMODULES", "CONDA_DEFAULT_ENV", "CONDA_PREFIX", "BABOFET_DWI_ENV",
-            "BABOFET_ALLOW_DIRTY", "BABOFET_ALLOW_VERSION_MISMATCH", "PYTHONPATH",
+            "BABOFET_ALLOW_DIRTY", "BABOFET_ALLOW_VERSION_MISMATCH", "BABOFET_KEEP_TEMPORARIES",
+            "PYTHONPATH",
             "PYTHONNOUSERSITE", "SLURM_JOB_ID", "SLURM_JOB_PARTITION", "SLURM_CPUS_ON_NODE"]
     env = {k: os.environ[k] for k in keys if k in os.environ}
     env["Host"] = socket.gethostname()
