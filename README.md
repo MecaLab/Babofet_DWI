@@ -30,6 +30,7 @@ primate diffusion MRI.* ISBI 2026.
 - [Requirements](#requirements)
 - [Installation](#installation)
 - [Configuration](#configuration)
+  - [Run exclusions](#run-exclusions)
 - [Usage](#usage)
 - [Provenance](#provenance)
 - [Known limitations](#known-limitations)
@@ -50,7 +51,7 @@ is a separate script; working files go to `derivatives/intermediate/svrtk/sub-X/
 | 4 | `04_align_to_t2.sh` | registers the b=0 reconstruction to the T2 super-resolution; transforms of every stack to the T2 | FSL, MIRTK |
 | 5 | `05_reconstruct_dwi.sh` | super-resolution of the full DWI signal (spherical harmonics, order 4, 0.5 mm) on the T2 grid | SVRTK (container) |
 | 6 | `06_fit_tensor.sh` | rigid T2 → mean DWI registration, final 4D DWI with its b=0, tensor and metrics, response function (`tournier`) and CSD FODs (lmax 6) | FSL, MRtrix |
-| 7 | `07_mask_propagation.sh` | brings the tissue segmentation of the T2 into DWI space (nearest label) | c3d, ANTs |
+| 7 | `07_mask_propagation.sh` | brings the tissue segmentation of the T2 (manual by default, see [Configuration](#configuration)) into DWI space (nearest label) | c3d, ANTs |
 
 `09_tractography.sh` is not called and reads an obsolete folder layout; it is kept for
 reference only.
@@ -79,6 +80,9 @@ folder.
 
 ### Step 1 details
 
+- **Excluded runs.** Step 1 skips the runs listed for the session in the table of run
+  exclusions (`EXCLUDE_RUNS_FILE`, see [Run exclusions](#run-exclusions)); the later steps never
+  see them.
 - **Distortion correction, per stack.** TOPUP is used when the reverse phase-encoding
   fieldmap of the same run (`fmap/..._dir-PA_run-N_epi`) is usable: `scripts/check_fieldmap.py`
   checks that it lies on the same grid as the DWI (voxel axes may be stored in another order)
@@ -125,7 +129,9 @@ The pipeline reads a BIDS dataset (paths set in `config/config.sh`):
 | reversed phase-encoding b=0 (optional, one per run) | `sourcedata/raw/sub-X/ses-Y/fmap/sub-X_ses-Y_dir-PA_run-NN_epi.{nii.gz,json}` |
 | T2 super-resolution (NiftyMIC), brain only | `derivatives/niftymic/sub-X/ses-Y/anat/sub-X_ses-Y_rec-niftymic_desc-brain_T2w.nii.gz` |
 | its brain mask | `derivatives/niftymic/sub-X/ses-Y/anat/sub-X_ses-Y_rec-niftymic_desc-brain_mask.nii.gz` |
-| tissue segmentation of the T2 | `derivatives/longiseg/sub-X/ses-Y/anat/sub-X_ses-Y_desc-longiseg_dseg.nii.gz` |
+| tissue segmentation of the T2, manually corrected (`TISSUE_SEGMENTATION_SOURCE=manualseg`, the default) | `derivatives/manualseg/sub-X/ses-Y/anat/sub-X_ses-Y_desc-longiseg_dseg_manual.nii.gz` (or `..._dseg-manual.nii.gz`) |
+| or the automatic one (`TISSUE_SEGMENTATION_SOURCE=longiseg`) | `derivatives/longiseg/sub-X/ses-Y/anat/sub-X_ses-Y_desc-longiseg_dseg.nii.gz` |
+| table of run exclusions (`EXCLUDE_RUNS_FILE`) | `code/babofet_dwi/exclude_runs.tsv` (see [Run exclusions](#run-exclusions)) |
 
 When the brain-only T2 is missing, step 4 builds it from
 `..._rec-niftymic_desc-brainbg_T2w.nii.gz` and the mask, and writes it next to them.
@@ -138,7 +144,7 @@ When the brain-only T2 is missing, step 4 builds it from
 | `derivatives/svrtk/sub-X/ses-Y/dwi/sub-X_ses-Y_dir-AP_rec-svrtk_SH.nii.gz` | 5 | spherical-harmonic coefficients of the reconstructed signal |
 | `derivatives/svrtk/sub-X/ses-Y/dwi/sub-X_ses-Y_rec-svrtk_dwi.{nii.gz,bvec,bval,json}` | 6 | reconstructed DWI, b=0 first, 0.5 mm; the JSON sidecar gives the code version |
 | `derivatives/svrtk/sub-X/ses-Y/dwi/sub-X_ses-Y_dir-AP_from-T2w_to-dwi_mode-image_xfm.txt` | 6 | rigid T2 → DWI transform, an FSL `flirt` matrix (input T2, reference mean DWI) |
-| `derivatives/svrtk/sub-X/ses-Y/dwi/sub-X_ses-Y_desc-tissue_segmentation.nii.gz` | 7 | tissue segmentation of the T2 in DWI space |
+| `derivatives/svrtk/sub-X/ses-Y/dwi/sub-X_ses-Y_desc-tissue_segmentation.{nii.gz,json}` | 7 | tissue segmentation of the T2 in DWI space; the sidecar says which segmentation (`TissueSegmentationSource`, `TissueSegmentationFile`) |
 | `derivatives/mrtrix/sub-X/ses-Y/dwi/sub-X_ses-Y_{FA,MD,AD,RD}.nii.gz` | 6 | tensor metrics |
 | `derivatives/mrtrix/sub-X/ses-Y/dwi/sub-X_ses-Y_colFA.nii.gz` | 6 | principal eigenvector modulated by FA |
 | `derivatives/mrtrix/sub-X/ses-Y/dwi/sub-X_ses-Y_tensor.nii.gz` | 6 | diffusion tensor |
@@ -275,10 +281,42 @@ and prints what is missing. Every run does both before the first step.
 | `BABOFET_DWI_ENV` | conda environment: a name or a path | `babofet_dwi` |
 | `EXPECTED_MRTRIX_VERSION`, `EXPECTED_FSL_VERSION`, `EXPECTED_ANTS_VERSION` | versions required at start | 3.0.8, 6.0.7.19, 2.6.4 |
 | `NTHR` | threads | 64 |
-| `EXCLUDE_RUNS` | raw runs to skip, as `sub-X_ses-Y_dir-AP_run-NN` | two runs of Aziza 01 |
+| `EXCLUDE_RUNS_FILE` | table of the raw runs left out (see [Run exclusions](#run-exclusions)); empty: none | `${BABOFET_BIDS_DIR}/code/babofet_dwi/exclude_runs.tsv` |
+| `TISSUE_SEGMENTATION_SOURCE` | segmentation of the T2 brought into DWI space by step 7: `manualseg` (manually corrected, `derivatives/manualseg`) or `longiseg` (automatic, `derivatives/longiseg`) | `manualseg` |
 
 `config/config.sh` is part of the code: a change must be committed before a run (see
 [Provenance](#provenance)), and its full text is kept in the provenance record of every run.
+
+**Tissue segmentation.** The two segmentations have the same grid and labels (the manual one is
+the automatic one corrected by hand). The run looks for the chosen one at its start: if the
+session has none (or, for `manualseg`, two different files under the two spellings), the log
+warns at the start and step 7 stops with the error, after steps 1 to 6.
+
+### Run exclusions
+
+The raw runs left out of the reconstruction are listed in a table kept with the data, not in
+this repository, since it names subjects: `EXCLUDE_RUNS_FILE`, by default
+`code/babofet_dwi/exclude_runs.tsv` under the BIDS root. Tab-separated, with a header line:
+
+| column | content |
+|---|---|
+| `run` | the run, as the raw file name without `_dwi.nii.gz`: `sub-X_ses-Y_dir-AP_run-NN` |
+| `reason` | why it is left out |
+| `date` | when it was decided, `YYYY-MM-DD` |
+| `decided_by` | who decided |
+
+```
+run	reason	date	decided_by
+sub-X_ses-Y_dir-AP_run-03	motion in most volumes	2026-12-07	A. Name
+```
+
+Other columns are allowed and ignored. At the start of every run, `scripts/exclude_runs.py`
+checks the whole table (header, a valid run name, a non-empty reason and author, a valid date,
+no run listed twice) and the run stops if the table is missing or invalid. The provenance
+record keeps the full text of the table and, under `Runs`, each excluded run of the session
+with its reason, date and author. The log warns when an excluded run has no raw file (a typo
+in the name, for example). To check the table by hand:
+`python3 scripts/exclude_runs.py /path/to/exclude_runs.tsv`.
 
 ## Usage
 
@@ -350,12 +388,13 @@ only):
   job, host;
 - the name and version of every Python package of the conda environment;
 - SHA-256 of the two containers (cached next to each image in `<image>.sha256`);
-- the full text of `config/config.sh` and `config/env_setup.sh`;
+- the full text of `config/config.sh`, `config/env_setup.sh` and the table of run exclusions;
 - the inputs (raw DWI and fieldmaps, T2 super-resolution and its mask, tissue segmentation)
   with SHA-256;
 - each step with its start, end and status, and the failed step if any;
 - per run (stack), under `Runs`: the fieldmap check, the distortion correction used (`topup` or
-  `t2-registration`), the sidecar entries left out, and a failed eddy QC if any;
+  `t2-registration`), the sidecar entries left out, and a failed eddy QC if any; for an excluded
+  run, `Excluded` with the reason, date and author from the table;
 - the files of the session's derivative folders, with SHA-256 for those written by this run and
   `NotWrittenByThisRun` for the others (leftovers of earlier runs);
 - a summary of earlier runs of the same session (`PreviousRuns`).
@@ -367,6 +406,7 @@ Where it goes:
 | `derivatives/intermediate/svrtk/sub-X/ses-Y/sub-X_ses-Y_provenance.json` | the record, updated during the run |
 | `derivatives/{svrtk,mrtrix,csd}/sub-X/ses-Y/sub-X_ses-Y_desc-babofetdwi_provenance.json` | copies, written at the end (success or failure) |
 | `derivatives/svrtk/sub-X/ses-Y/dwi/sub-X_ses-Y_rec-svrtk_dwi.json` | BIDS sidecar: `SkullStripped`, code version, pointer to the record |
+| `derivatives/svrtk/sub-X/ses-Y/dwi/sub-X_ses-Y_desc-tissue_segmentation.json` | sidecar of the segmentation in DWI space: its source (`manualseg` or `longiseg`) and file, code version, pointer to the record |
 | `derivatives/csd/sub-X/ses-Y/dwi/sub-X_ses-Y_model-csd_param-fod_dwimap.json` | BIDS sidecar (BEP016) of the FOD: model, response, mask, versions of this code and of MRtrix, pointer to the record |
 | `derivatives/{svrtk,mrtrix,csd}/dataset_description.json` | `GeneratedBy` gains one entry per code version that wrote into the dataset |
 
@@ -396,8 +436,8 @@ untracked files are ignored), so that every output can be traced to a commit. To
   [#22](https://github.com/MecaLab/Babofet_DWI/issues/22)). A file that a later run writes again
   gets the usual permissions; for the others, their owner can let the group read them once:
   `find /path/to/derivatives -name '*.json' -perm 600 -exec chmod g+r {} +`.
-- The run exclusions (`EXCLUDE_RUNS`) and the segmentation propagated in step 7 are not yet
-  versioned per session: [#9](https://github.com/MecaLab/Babofet_DWI/issues/9).
+- Sessions processed by an earlier version had the automatic segmentation (LongiSeg) brought
+  into DWI space, without a sidecar. Running step 7 again brings the manual one.
 - The working folder keeps about 13 GB per session:
   [#10](https://github.com/MecaLab/Babofet_DWI/issues/10).
 - Only step 6 works on the node's local disk. Steps 1 and 5 also read and write large files on
@@ -411,10 +451,12 @@ untracked files are ignored), so that every output can be traced to a commit. To
 09_tractography.sh         unused, kept for reference
 sbatch_run.sh              Slurm submission of one session
 environment.yml            conda environment of the Python code
-config/config.sh           paths, parameters, environment name, expected tool versions
+config/config.sh           paths, parameters, choices (run exclusions table, segmentation),
+                           environment name, expected tool versions
 config/env_setup.sh        module loads (INT cluster)
 scripts/                   helpers: nnU-Net brain mask, fieldmap check, reference-stack
-                           selection, padding, provenance, environment check, dependency download
+                           selection, padding, provenance, run exclusions, environment check,
+                           dependency download
 tools/                     c3d affine tool, identity transforms, nnU-Net model metadata
 images/                    figures of this README
 ```

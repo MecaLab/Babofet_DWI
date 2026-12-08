@@ -44,7 +44,8 @@ for file_path in "${detected_stacks[@]}"; do
     basename=${filename%_dwi}                  # e.g., sub-01_ses-01_dir-AP_run-01
     basename_fmap=${basename//dir-AP/dir-PA}   # e.g., sub-01_ses-01_dir-PA_run-01
 
-    if [[ " ${EXCLUDE_RUNS[*]} " == *" ${basename} "* ]]; then
+    # EXCLUDED_RUNS: the runs of the session in the table EXCLUDE_RUNS_FILE (00_run_pipeline.sh)
+    if [[ " ${EXCLUDED_RUNS} " == *" ${basename} "* ]]; then
         echo "Skipping excluded run: ${basename}"
         continue
     fi

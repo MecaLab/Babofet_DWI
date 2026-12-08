@@ -7,10 +7,11 @@ cluster modules provide (no conda environment needed).
 One JSON record per session, kept in the session's working folder and updated
 as the run goes:
 
-    start    create the record: code version (git), tools, containers, configuration,
-             inputs. Refuses to start from a git working tree with uncommitted
-             changes unless --allow-dirty. A record left by an earlier run of the
-             same session is summarised under "PreviousRuns".
+    start    create the record: code version (git), tools, containers, configuration
+             (full text of the files given, e.g. the table of run exclusions), inputs.
+             Refuses to start from a git working tree with uncommitted changes unless
+             --allow-dirty. A record left by an earlier run of the same session is
+             summarised under "PreviousRuns".
     step     mark a step as started / finished / failed.
     note     record facts about one run (stack) under "Runs", e.g. the fieldmap check and
              the distortion correction step 1 chose for it.
@@ -260,7 +261,9 @@ def cmd_start(a):
         if os.path.isfile(path):
             with open(path) as f:
                 text = f.read()
-            configs[os.path.relpath(path, a.pipeline_dir)] = {
+            rel = os.path.relpath(path, a.pipeline_dir)  # files outside the code: full path
+            key = os.path.abspath(path) if rel.startswith(os.pardir + os.sep) else rel
+            configs[key] = {
                 "SHA256": hashlib.sha256(text.encode("utf-8")).hexdigest(), "Text": text}
 
     containers = {}
