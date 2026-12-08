@@ -14,6 +14,13 @@ BABOFET_LOCAL_DIR="${BABOFET_LOCAL_DIR-${TMPDIR:-/tmp}}"
 # working folder.
 LOCAL_SPACE_FACTOR=18
 
+# Large temporary files of the working folder: by-products of the SVRTK reconstructions and of
+# step 6 that no step reads again, about three quarters of the folder (list and reasons in
+# scripts/temporaries.py). 0: deleted at the end of a successful run, and step 6 does not copy
+# them back from the node's local disk. 1: kept. Every step from 1a to 7 can be rerun either
+# way. Can be overridden from the shell (BABOFET_KEEP_TEMPORARIES=1 sbatch ...).
+export BABOFET_KEEP_TEMPORARIES="${BABOFET_KEEP_TEMPORARIES:-0}"
+
 
 # --------- Reconstruction ---------
 SVR_B0_RESOLUTION="0.5"      # Isotropic resolution for b0 SVR
