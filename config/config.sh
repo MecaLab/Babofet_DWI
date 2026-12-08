@@ -69,4 +69,7 @@ EXCLUDE_RUNS_FILE="${BABOFET_BIDS_DIR}/code/babofet_dwi/exclude_runs.tsv"
 TISSUE_SEGMENTATION_SOURCE=manualseg
 
 # --------- Other Parameters ---------
-NTHR=64
+# Threads of the MRtrix commands of step 6; the other tools use the CPUs the job may use.
+# submit_batch.sh sets BABOFET_THREADS to the CPUs it asks Slurm for (--cpus). Can be
+# overridden from the shell.
+NTHR="${BABOFET_THREADS:-64}"

@@ -122,7 +122,7 @@ fslmaths "${OUTPUT_DIR}/${SESSION_BASENAME}_T2_in_DWI.nii.gz" -thr 20 -bin "${OU
 
 # --- Step 3: Concatenate Registered b0 and Reconstructed DWI ---
 echo "STEP 7.3: Concatenating b0 and DWI volumes..."
-mrcat "${OUTPUT_DIR}/${SESSION_BASENAME}_b0_SVR_registered_to_DWI.nii.gz" "${RECON_DWI}" "${CONCAT_DWI}" -nthreads 64 -force
+mrcat "${OUTPUT_DIR}/${SESSION_BASENAME}_b0_SVR_registered_to_DWI.nii.gz" "${RECON_DWI}" "${CONCAT_DWI}" -nthreads "${NTHR}" -force
 
 # --- Step 4: Create Final Gradient File with b0 Entry ---
 echo "STEP 7.4: Creating final gradient table..."
@@ -199,7 +199,7 @@ dwi2response tournier \
     -grad "${BASE_GRAD_FILE}" \
     -mask "${OUTPUT_DIR}/${SESSION_BASENAME}_T2_mask.nii.gz" \
     -scratch "${OUTPUT_DIR}" \
-    -nthreads 64 -force
+    -nthreads "${NTHR}" -force
 
 # Estimate Fiber Orientation Distributions using CSD (written as NIfTI only: MRtrix reads it)
 dwi2fod csd \
@@ -209,7 +209,7 @@ dwi2fod csd \
     -lmax "${CSD_LMAX}" \
     -grad "${BASE_GRAD_FILE}" \
     -mask "${OUTPUT_DIR}/${SESSION_BASENAME}_T2_mask.nii.gz" \
-    -nthreads 64 -force
+    -nthreads "${NTHR}" -force
 
 # Derivatives: the FOD and the response, and a JSON sidecar following BIDS BEP016 (diffusion
 # derivatives): SH basis and degree, non-negativity, response coefficients (one list per shell,
