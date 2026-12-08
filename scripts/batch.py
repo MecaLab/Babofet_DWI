@@ -207,17 +207,7 @@ def cmd_status(a):
             "JobId": os.environ.get("SLURM_JOB_ID"), "Log": a.log}
         status["End"] = now()
         status["ExitCode"] = a.exit_code
-        if a.exit_code == 0:
-            status["Status"] = "finished"
-        elif a.signal or a.exit_code in SIGNALS:
-            status["Status"] = "killed"
-        else:
-            status["Status"] = "failed"
         details = []
-        if a.signal:
-            details.append("received SIG{}".format(a.signal))
-        if a.exit_code in SIGNALS:
-            details.append(SIGNALS[a.exit_code])
         record = None
         if a.provenance and os.path.exists(a.provenance):
             try:
@@ -225,16 +215,34 @@ def cmd_status(a):
             except (OSError, ValueError):
                 record = None
         job = status.get("JobId")
+        run_status = None
         if record is not None and job and record.get("Environment", {}).get("SLURM_JOB_ID") == job:
             run = record.get("Run", {})
+            run_status = run.get("Status")
             status["Provenance"] = a.provenance
-            status["RunStatus"] = run.get("Status")
+            status["RunStatus"] = run_status
             if run.get("FailedStep"):
                 status["FailedStep"] = run["FailedStep"]
-                details.insert(0, "step {}".format(run["FailedStep"]))
-        elif a.exit_code != 0:
+                details.append("step {}".format(run["FailedStep"]))
+            elif run_status == "running":
+                details.append("provenance record left at running")
+        # the record of this job tells whether the run finished; the exit code says the rest
+        if run_status == "finished" and a.exit_code == 0:
+            status["Status"] = "finished"
+        elif a.signal or a.exit_code in SIGNALS:
+            status["Status"] = "killed"
+        elif run_status is None and a.exit_code == 0:
+            status["Status"] = "unknown"
+            details.append("exit code 0, but no provenance record of this job")
+        else:
+            status["Status"] = "failed"
+        if run_status is None and a.exit_code != 0:
             details.append("stopped before its provenance record")
-        if a.exit_code != 0:
+        if a.signal:
+            details.append("received SIG{}".format(a.signal))
+        if a.exit_code in SIGNALS:
+            details.append(SIGNALS[a.exit_code])
+        if status["Status"] != "finished":
             error = last_error(status.get("Log") or "")
             if error:
                 status["LastError"] = error
@@ -314,6 +322,9 @@ def summary_rows(folder, use_sacct):
                 states = sacct_states(info.get("ArrayJobId")) if use_sacct else {}
             state, code, node = states.get(task, ("", "", ""))
             status, detail = SACCT_STATES.get(state, ("", ""))
+            if state == "CANCELLED":
+                detail = ("cancelled while running, without SIGTERM (plain scancel): no end status, "
+                          "provenance record left at running") if s else "cancelled before it started"
             if not status:
                 if state:
                     status, detail = "unknown", "no end status (sacct {})".format(state)

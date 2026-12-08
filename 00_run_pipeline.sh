@@ -175,6 +175,7 @@ run_step() {  # run_step <script.sh>: run one step and record its start, end and
 close_provenance() {  # on exit, success or failure: close the record and copy it
     local code=$?
     trap - EXIT
+    trap '' TERM INT  # a second signal must not stop the closing (provenance.py inherits this)
     local status=finished
     local extra=()
     if [ "${code}" -ne 0 ]; then

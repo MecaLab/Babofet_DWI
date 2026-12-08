@@ -132,6 +132,7 @@ ARRAY_OPTIONS=(--job-name "babofet-${NAME}" --array "1-${N_SESSIONS}%${MAX_RUNNI
                --partition "${PARTITION}" --mem "${MEM}" --cpus-per-task "${CPUS}"
                --time "${TIME_LIMIT}" --nodes 1 --ntasks 1
                ${EXCLUDE_OPTIONS[@]+"${EXCLUDE_OPTIONS[@]}"}
+               --signal "B:TERM@300"
                --chdir "${FOLDER}/code" --output "${FOLDER}/logs/slurm-%A_%a.out")
 SUMMARY_OPTIONS=(--job-name "babofet-${NAME}-summary" --partition "${PARTITION}" --mem 2GB
                  --cpus-per-task 1 --time 00:30:00 --nodes 1 --ntasks 1
@@ -224,4 +225,5 @@ echo "Submitted: job array ${ARRAY_ID} (${N_SESSIONS} task(s), at most ${MAX_RUN
 echo "Follow:    squeue -j ${ARRAY_ID}"
 echo "Summary:   python3 ${FOLDER}/code/scripts/batch.py summary ${FOLDER}"
 echo "           (any time; the summary job writes it to summary.txt when every task has ended)"
-echo "Cancel:    scancel ${ARRAY_ID}"
+echo "Cancel:    scancel --state=PENDING ${ARRAY_ID}; scancel --signal=TERM --batch ${ARRAY_ID}"
+echo "           (the running sessions then close their records; a plain scancel kills them at once)"

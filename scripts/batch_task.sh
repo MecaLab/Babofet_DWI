@@ -37,17 +37,49 @@ python3 scripts/batch.py status "${FOLDER}" --task "${TASK}" --event start --log
 OUTPUT_TMP_DIR=$(bash -c 'source config/config.sh && printf %s "${OUTPUT_TMP_DIR}"') || true
 PROVENANCE="${OUTPUT_TMP_DIR}/${SUBJECT_ID}/${SESSION_ID}/${SUBJECT_ID}_${SESSION_ID}_provenance.json"
 
-# On a time limit or scancel, Slurm sends SIGTERM to every process of the job, then SIGKILL
-# a little later. The pipeline closes its record and exits; this script notes the signal and
-# writes the end status before the SIGKILL.
-SIGNAL=""
-trap 'SIGNAL=TERM' TERM
+# --- Stopping a task ---
+# At the INT cluster, neither the time limit nor a plain scancel sends SIGTERM to the processes
+# of a batch job: they are killed at once, and nothing can close the provenance record or write
+# the end status. submit_batch.sh therefore asks Slurm for SIGTERM to this script 5 minutes
+# before the time limit (--signal B:TERM@300), and the README cancels with
+# `scancel --signal=TERM --batch`. This script passes the signal on to the pipeline, which runs
+# in its own process group (setsid), so that every process of the pipeline gets it: the
+# pipeline closes its record and exits, then this script writes the end status.
+PIPELINE_PID=""
+SIGNALS=0
+pass_signal() {
+    SIGNALS=$((SIGNALS + 1))
+    if [ -n "${PIPELINE_PID}" ]; then
+        kill -TERM -- "-${PIPELINE_PID}" 2> /dev/null || kill -TERM "${PIPELINE_PID}" 2> /dev/null
+    fi
+}
+trap pass_signal TERM
 
-bash ./00_run_pipeline.sh "${SUBJECT_ID}" "${SESSION_ID}" > "${LOG}" 2>&1
-CODE=$?
+if command -v setsid > /dev/null; then
+    setsid bash ./00_run_pipeline.sh "${SUBJECT_ID}" "${SESSION_ID}" > "${LOG}" 2>&1 < /dev/null &
+else
+    bash ./00_run_pipeline.sh "${SUBJECT_ID}" "${SESSION_ID}" > "${LOG}" 2>&1 < /dev/null &
+fi
+PIPELINE_PID=$!
 
+# wait returns early when the signal arrives (the trap then runs, and bash may then report the
+# status of the trap, not of the pipeline): wait again until the pipeline has ended
+CODE=""
+while [ -z "${CODE}" ]; do
+    signals_before=${SIGNALS}
+    wait "${PIPELINE_PID}"
+    status=$?
+    if [ "${SIGNALS}" -eq "${signals_before}" ]; then
+        CODE=${status}
+    fi
+done
+
+SIGNAL_OPTIONS=()
+if [ "${SIGNALS}" -gt 0 ]; then
+    SIGNAL_OPTIONS+=(--signal TERM)
+fi
 python3 scripts/batch.py status "${FOLDER}" --task "${TASK}" --event end --exit-code "${CODE}" \
-    --provenance "${PROVENANCE}" ${SIGNAL:+--signal "${SIGNAL}"} \
+    --provenance "${PROVENANCE}" ${SIGNAL_OPTIONS[@]+"${SIGNAL_OPTIONS[@]}"} \
     || echo "WARNING: could not write the end status of task ${TASK}" >&2
 echo "Task ${TASK}: ${SUBJECT_ID} ${SESSION_ID} ended with exit code ${CODE}"
 exit "${CODE}"

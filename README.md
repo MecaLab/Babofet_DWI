@@ -423,16 +423,40 @@ The summary can be written at any time, from anywhere:
 python3 logs/batches/<batch>/code/scripts/batch.py summary logs/batches/<batch>
 ```
 
-Each session is `finished`, `failed` (with the failed step from its provenance record, or
-`stopped before its provenance record` when the run did not start), `killed` (time or memory
-limit, `scancel`), `cancelled` before it started, or, while the batch runs, `running` or
-`pending`. A task that left no end status is looked up with `sacct`; `unknown` when `sacct` says
-nothing either. To run the unfinished sessions again, with the same or a
-newer commit:
+Each session is:
+
+- `finished`;
+- `failed`, with the failed step from its provenance record, or `stopped before its provenance
+  record` when the run did not start (environment check, for example);
+- `killed`: stopped by SIGTERM (time limit, or cancelled as below); its record is closed at the
+  step it was in;
+- `cancelled`: killed at once by a plain `scancel` (its record stays at `running`), or cancelled
+  before it started;
+- `running` or `pending`, while the batch runs; `unknown` when a task left no end status and
+  `sacct` says nothing either.
+
+A task that left no end status is looked up with `sacct`. To run the unfinished sessions again,
+with the same or a newer commit:
 
 ```bash
 bash submit_batch.sh --name rerun logs/batches/<batch>/unfinished_sessions.tsv
 ```
+
+**Stopping a batch.** On the INT cluster, neither the time limit nor a plain `scancel` sends
+SIGTERM to the processes of a batch job: they are killed at once, the provenance record stays at
+`running`, and the summary only knows what `sacct` says. So `submit_batch.sh` asks Slurm for
+SIGTERM to each task 5 minutes before its time limit (`--signal B:TERM@300`). The task passes
+it on to the pipeline, which runs in its own process group: the pipeline closes its record and
+exits, and the task writes its end status. To stop a batch the same way, cancel the pending
+tasks, then send SIGTERM to the running ones:
+
+```bash
+scancel --state=PENDING <array job>
+scancel --signal=TERM --batch <array job>
+```
+
+A step 6 killed at once leaves its folder on the node's local disk
+(`$TMPDIR/babofet-step6-<session>-*`).
 
 A session must not be in two batches (or a batch and `sbatch_run.sh`) running at the same time:
 both would write its working folder. The frozen copy stays with the batch folder; to delete a
