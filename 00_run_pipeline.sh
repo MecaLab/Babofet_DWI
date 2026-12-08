@@ -84,6 +84,14 @@ case "${BABOFET_KEEP_TEMPORARIES}" in
         ;;
 esac
 
+# --- Threads of step 6 (NTHR, from BABOFET_THREADS: config/config.sh) ---
+case "${NTHR}" in
+    ''|*[!0-9]*|0*)
+        echo "ERROR: BABOFET_THREADS must be a positive integer, not '${NTHR}'" >&2
+        exit 1
+        ;;
+esac
+
 # --- Raw runs left out (EXCLUDE_RUNS_FILE): the table is checked whole, the run stops if
 # it is missing or invalid. Step 1 skips the runs of EXCLUDED_RUNS (space-separated).
 EXCLUDED_RUNS_TABLE=""
@@ -167,6 +175,7 @@ run_step() {  # run_step <script.sh>: run one step and record its start, end and
 close_provenance() {  # on exit, success or failure: close the record and copy it
     local code=$?
     trap - EXIT
+    trap '' TERM INT  # a second signal must not stop the closing (provenance.py inherits this)
     local status=finished
     local extra=()
     if [ "${code}" -ne 0 ]; then
@@ -211,6 +220,7 @@ echo "Session: ${SESSION_ID}"
 echo "Number of stacks: ${stack_count}, excluded: ${EXCLUDED_RUNS:-none}"
 echo "Tissue segmentation (${TISSUE_SEGMENTATION_SOURCE}): ${T2W_RECONSTRUCTED_TISSUES:-not found}"
 echo "Large temporaries: ${TEMPORARIES_TEXT}"
+echo "Threads of step 6: ${NTHR}"
 echo "-----------------------------------------"
 
 echo "STEP 1: Preprocessing individual DWI stacks..."

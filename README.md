@@ -181,8 +181,8 @@ the response as `*_response_tournier.txt`.
 
 ## Requirements
 
-- Linux, bash. One session uses up to 64 threads and takes several hours; the provided Slurm
-  script asks for 250 GB of memory.
+- Linux, bash. One session takes several hours and uses the CPUs it is given (64 by default
+  with the Slurm scripts); the Slurm scripts ask for 250 GB of memory.
 - Free space on the node's local disk for step 6: 18 times the size of the compressed DWI
   reconstruction, about 25 GB for the largest sessions (see
   [Pipeline steps](#pipeline-steps)).
@@ -298,7 +298,7 @@ and prints what is missing. Every run does both before the first step.
 | `mirtk_path`, `svrtk_path`, `C3D_TOOL_PATH` | containers and c3d tool | under the clone |
 | `BABOFET_DWI_ENV` | conda environment: a name or a path | `babofet_dwi` |
 | `EXPECTED_MRTRIX_VERSION`, `EXPECTED_FSL_VERSION`, `EXPECTED_ANTS_VERSION` | versions required at start | 3.0.8, 6.0.7.19, 2.6.4 |
-| `NTHR` | threads | 64 |
+| `NTHR` | threads of the MRtrix commands of step 6 (the other tools use the CPUs the job may use): `BABOFET_THREADS`, which `submit_batch.sh` sets from `--cpus` | 64 |
 | `EXCLUDE_RUNS_FILE` | table of the raw runs left out (see [Run exclusions](#run-exclusions)); empty: none | `${BABOFET_BIDS_DIR}/code/babofet_dwi/exclude_runs.tsv` |
 | `TISSUE_SEGMENTATION_SOURCE` | segmentation of the T2 brought into DWI space by step 7: `manualseg` (manually corrected, `derivatives/manualseg`) or `longiseg` (automatic, `derivatives/longiseg`) | `manualseg` |
 
@@ -354,8 +354,113 @@ sbatch sbatch_run.sh sub-Aziza ses-01
 ```
 
 `sbatch_run.sh` submits one session (partition, memory and time are set in its header); the
-logs go to `logs2/<job id>.out` and `.err`. A job array for a batch of sessions is
-[#11](https://github.com/MecaLab/Babofet_DWI/issues/11).
+logs go to `logs2/<job id>.out` and `.err`.
+
+### A batch of sessions
+
+`submit_batch.sh` submits a list of sessions as one Slurm job array, with at most a given
+number running at once (the sessions share the storage), and writes a summary when they have
+all ended. The list has one session per line, subject and session separated by spaces or a tab;
+empty lines and lines starting with `#` are ignored:
+
+```
+# sessions.txt
+sub-01 ses-01
+sub-01 ses-02
+sub-02 ses-01
+```
+
+```bash
+bash submit_batch.sh sessions.txt
+bash submit_batch.sh --dry-run --max-running 2 --exclude node17 sessions.txt
+```
+
+| option | meaning | default |
+|---|---|---|
+| `--name NAME` | name of the batch, in its folder and job names | the list's file name without extension |
+| `--max-running N` | at most N sessions at once | 4 |
+| `--partition NAME` | Slurm partition | `interactive` |
+| `--mem SIZE` | memory per session | `250GB` |
+| `--cpus N` | CPUs per session (`--cpus-per-task`); step 6 uses N threads | 64 |
+| `--time LIMIT` | time limit per session | `150:00:00` |
+| `--exclude NODES` | nodes not to use, as for `sbatch --exclude` | none |
+| `--dry-run` | check the list and show what would be submitted; create nothing | |
+
+Before submitting, the script checks:
+
+- the list: format, each session once, and the inputs of each session (DWI runs, T2
+  super-resolution or its `brainbg` image, T2 mask, and the tissue segmentation of
+  `TISSUE_SEGMENTATION_SOURCE`). It lists every problem and submits nothing if there is one;
+- the table of run exclusions;
+- the code: the clone must have no uncommitted changes, unless `BABOFET_ALLOW_DIRTY=1`.
+
+It then creates the batch folder, under `logs/batches/` of the clone (or under
+`BABOFET_BATCH_DIR`), named by date, time and batch name, and submits two jobs: the job array,
+one task per session (`scripts/batch_task.sh`), and a summary job that runs once every task
+has ended (`sbatch --dependency afterany`). It prints the job IDs and the commands to follow,
+summarise and cancel the batch.
+
+**The tasks run a frozen copy of the code.** The batch folder holds a git worktree of the
+commit of the clone at submission (`code/`, listed by `git worktree list`), with the clone's
+uncommitted changes when they are allowed, and links to what git does not hold (containers,
+nnU-Net weights). Every session of the batch therefore runs the same code, however long the
+batch takes, and the clone can be used meanwhile (other branches, other runs).
+
+| in the batch folder | content |
+|---|---|
+| `sessions.tsv` | the sessions; task n is line n + 1 |
+| `batch.json` | the submission: commit, resources, options, job IDs |
+| `code/` | the frozen copy of the code (and `code.diff`, the uncommitted changes, if any) |
+| `logs/<sub>_<ses>_<commit>_<job id>.log` | the session's log (standard output and error) |
+| `logs/slurm-<array id>_<task>.out` | the task's own lines, and Slurm's messages (time limit, memory) |
+| `status/<task>.json` | the task's start, end, node, exit code, failed step and last error |
+| `summary.txt`, `summary.tsv` | the outcome of each session |
+| `unfinished_sessions.tsv` | the sessions that ended without finishing, as a list to submit again |
+
+The summary can be written at any time, from anywhere:
+
+```bash
+python3 logs/batches/<batch>/code/scripts/batch.py summary logs/batches/<batch>
+```
+
+Each session is:
+
+- `finished`;
+- `failed`, with the failed step from its provenance record, or `stopped before its provenance
+  record` when the run did not start (environment check, for example);
+- `killed`: stopped by SIGTERM (time limit, or cancelled as below); its record is closed at the
+  step it was in;
+- `cancelled`: killed at once by a plain `scancel` (its record stays at `running`), or cancelled
+  before it started;
+- `running` or `pending`, while the batch runs; `unknown` when a task left no end status and
+  `sacct` says nothing either.
+
+A task that left no end status is looked up with `sacct`. To run the unfinished sessions again,
+with the same or a newer commit:
+
+```bash
+bash submit_batch.sh --name rerun logs/batches/<batch>/unfinished_sessions.tsv
+```
+
+**Stopping a batch.** On the INT cluster, neither the time limit nor a plain `scancel` sends
+SIGTERM to the processes of a batch job: they are killed at once, the provenance record stays at
+`running`, and the summary only knows what `sacct` says. So `submit_batch.sh` asks Slurm for
+SIGTERM to each task 5 minutes before its time limit (`--signal B:TERM@300`). The task passes
+it on to the pipeline, which runs in its own process group: the pipeline closes its record and
+exits, and the task writes its end status. To stop a batch the same way, cancel the pending
+tasks, then send SIGTERM to the running ones:
+
+```bash
+scancel --state=PENDING <array job>
+scancel --signal=TERM --batch <array job>
+```
+
+A step 6 killed at once leaves its folder on the node's local disk
+(`$TMPDIR/babofet-step6-<session>-*`).
+
+A session must not be in two batches (or a batch and `sbatch_run.sh`) running at the same time:
+both would write its working folder. The frozen copy stays with the batch folder; to delete a
+batch folder, first `git worktree remove --force logs/batches/<batch>/code`.
 
 ### Run specific steps
 
@@ -393,8 +498,11 @@ stay listed under `PreviousRuns`.
 | `BABOFET_ALLOW_VERSION_MISMATCH=1` | run even though a tool or Python package differs from the expected version (recorded) |
 | `BABOFET_LOCAL_DIR=<folder>` | where step 6 creates its local work folder (default `$TMPDIR`, or `/tmp`); empty (`BABOFET_LOCAL_DIR=`): step 6 works in the working folder |
 | `BABOFET_KEEP_TEMPORARIES=1` | keep the large temporaries of the working folder (default `0`: deleted at the end of a successful run); recorded |
+| `BABOFET_THREADS=<n>` | threads of the MRtrix commands of step 6 (default 64; `submit_batch.sh` sets it from `--cpus`); recorded |
+| `BABOFET_BATCH_DIR=<folder>` | where `submit_batch.sh` creates batch folders (default `logs/batches` in the clone) |
 
-For example: `BABOFET_ALLOW_DIRTY=1 bash 00_run_pipeline.sh sub-Aziza ses-01`.
+For example: `BABOFET_ALLOW_DIRTY=1 bash 00_run_pipeline.sh sub-Aziza ses-01`. The tasks of a
+batch inherit the environment of `submit_batch.sh`.
 
 ## Provenance
 
@@ -404,7 +512,7 @@ only):
 - the code version: commit, `git describe`, branch, and whether the working tree had uncommitted
   changes (with the list of files and a hash of the diff);
 - tool versions (MRtrix, FSL, ANTs, Singularity, jq), loaded modules, conda environment, Slurm
-  job, host;
+  job (and, in a batch, the array job, the task and the batch folder), CPUs, threads, host;
 - the name and version of every Python package of the conda environment;
 - SHA-256 of the two containers (cached next to each image in `<image>.sha256`);
 - the full text of `config/config.sh`, `config/env_setup.sh` and the table of run exclusions;
@@ -472,13 +580,15 @@ untracked files are ignored), so that every output can be traced to a commit. To
 01_ ... 07_*.sh            the steps (see Pipeline steps)
 09_tractography.sh         unused, kept for reference
 sbatch_run.sh              Slurm submission of one session
+submit_batch.sh            Slurm submission of a batch of sessions (job array, summary)
 environment.yml            conda environment of the Python code
 config/config.sh           paths, parameters, choices (run exclusions table, segmentation),
                            environment name, expected tool versions
 config/env_setup.sh        module loads (INT cluster)
 scripts/                   helpers: nnU-Net brain mask, fieldmap check, reference-stack
                            selection, padding, provenance, run exclusions, large temporaries,
-                           environment check, dependency download
+                           batches (task, list check, summary), environment check,
+                           dependency download
 tools/                     c3d affine tool, identity transforms, nnU-Net model metadata
 images/                    figures of this README
 ```

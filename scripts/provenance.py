@@ -204,8 +204,9 @@ def tools_info():
 def environment_info():
     keys = ["LOADEDMODULES", "CONDA_DEFAULT_ENV", "CONDA_PREFIX", "BABOFET_DWI_ENV",
             "BABOFET_ALLOW_DIRTY", "BABOFET_ALLOW_VERSION_MISMATCH", "BABOFET_KEEP_TEMPORARIES",
-            "PYTHONPATH",
-            "PYTHONNOUSERSITE", "SLURM_JOB_ID", "SLURM_JOB_PARTITION", "SLURM_CPUS_ON_NODE"]
+            "BABOFET_THREADS", "BABOFET_BATCH_FOLDER", "PYTHONPATH",
+            "PYTHONNOUSERSITE", "SLURM_JOB_ID", "SLURM_JOB_PARTITION", "SLURM_CPUS_ON_NODE",
+            "SLURM_CPUS_PER_TASK", "SLURM_ARRAY_JOB_ID", "SLURM_ARRAY_TASK_ID"]
     env = {k: os.environ[k] for k in keys if k in os.environ}
     env["Host"] = socket.gethostname()
     env["ProvenancePython"] = sys.version.split()[0]
