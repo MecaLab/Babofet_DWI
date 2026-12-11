@@ -32,6 +32,7 @@ primate diffusion MRI.* ISBI 2026.
 - [Configuration](#configuration)
   - [Run exclusions](#run-exclusions)
 - [Usage](#usage)
+  - [One run at a time per session](#one-run-at-a-time-per-session)
 - [Provenance](#provenance)
 - [Known limitations](#known-limitations)
 - [Repository layout](#repository-layout)
@@ -356,6 +357,46 @@ sbatch sbatch_run.sh sub-Aziza ses-01
 `sbatch_run.sh` submits one session (partition, memory and time are set in its header); the
 logs go to `logs2/<job id>.out` and `.err`.
 
+### One run at a time per session
+
+Two runs of the same session would write the same working folder and the same provenance
+record. A run therefore takes the **lock of the session's working folder** before it writes
+anything there (`derivatives/intermediate/svrtk/sub-X/ses-Y/.babofet_dwi_lock/`,
+`scripts/session_lock.py`), and gives it back when it ends: finished, failed or stopped by
+SIGTERM. The lock records who holds it (`holder.json`): Slurm job and array task, host, PID of
+the pipeline, user, start.
+
+A run that finds the session held by a live run **stops at once with exit code 75**, without
+writing anything, and its log names the holder:
+
+```
+ERROR: session sub-X ses-Y is being processed by another run, which holds the lock
+.../.babofet_dwi_lock: sub-X ses-Y, Slurm job 1234_5, host node16, PID 4321, user me, since
+2026-01-01T10:17:29+01:00 (Slurm job 1234_5 on node16 is RUNNING). This run stops without
+writing anything.
+```
+
+It also stops if the session's provenance record was left at `running` by a run that is still
+alive, which covers runs of earlier versions of the pipeline (they take no lock).
+
+A lock whose holder has ended without giving it back (a job killed at once by a plain `scancel`,
+a node failure) is **stale**: the next run breaks it and says so in its log. The holder has
+ended when its Slurm job is no longer in `squeue` (or has ended), when it is the very job that
+runs again (requeue), or, outside Slurm, when its PID no longer exists on the same host. Its
+provenance record, left at `running`, is kept under `PreviousRuns` as `interrupted`.
+
+When the holder cannot be checked (another host and no Slurm job, or `squeue` not answering),
+the run stops too. If you know that run has ended, delete the lock, or run with
+`BABOFET_BREAK_LOCK=1`:
+
+```bash
+python3 scripts/session_lock.py status --dir derivatives/intermediate/svrtk/sub-X/ses-Y   # who holds it
+rm -r derivatives/intermediate/svrtk/sub-X/ses-Y/.babofet_dwi_lock
+```
+
+A holder known to be alive is never overridden, even with `BABOFET_BREAK_LOCK=1`. Moving a
+working folder aside moves its lock with it.
+
 ### A batch of sessions
 
 `submit_batch.sh` submits a list of sessions as one Slurm job array, with at most a given
@@ -391,6 +432,9 @@ Before submitting, the script checks:
 - the list: format, each session once, and the inputs of each session (DWI runs, T2
   super-resolution or its `brainbg` image, T2 mask, and the tissue segmentation of
   `TISSUE_SEGMENTATION_SOURCE`). It lists every problem and submits nothing if there is one;
+- that no session of the list is being processed: a lock held by a live run, or a provenance
+  record left at `running` by a live run, is a problem (see
+  [One run at a time per session](#one-run-at-a-time-per-session)); the dry run says it too;
 - the table of run exclusions;
 - the code: the clone must have no uncommitted changes, unless `BABOFET_ALLOW_DIRTY=1`.
 
@@ -432,6 +476,8 @@ Each session is:
   step it was in;
 - `cancelled`: killed at once by a plain `scancel` (its record stays at `running`), or cancelled
   before it started;
+- `refused`: the session was being processed by another run when the task started (exit code
+  75); nothing was written. Refused sessions are not put in `unfinished_sessions.tsv`;
 - `running` or `pending`, while the batch runs; `unknown` when a task left no end status and
   `sacct` says nothing either.
 
@@ -458,9 +504,10 @@ scancel --signal=TERM --batch <array job>
 A step 6 killed at once leaves its folder on the node's local disk
 (`$TMPDIR/babofet-step6-<session>-*`).
 
-A session must not be in two batches (or a batch and `sbatch_run.sh`) running at the same time:
-both would write its working folder. The frozen copy stays with the batch folder; to delete a
-batch folder, first `git worktree remove --force logs/batches/<batch>/code`.
+A session cannot run in two batches (or a batch and `sbatch_run.sh`) at the same time: the
+second run is refused (see [One run at a time per session](#one-run-at-a-time-per-session)).
+The frozen copy stays with the batch folder; to delete a batch folder, first
+`git worktree remove --force logs/batches/<batch>/code`.
 
 ### Run specific steps
 
@@ -500,6 +547,7 @@ stay listed under `PreviousRuns`.
 | `BABOFET_KEEP_TEMPORARIES=1` | keep the large temporaries of the working folder (default `0`: deleted at the end of a successful run); recorded |
 | `BABOFET_THREADS=<n>` | threads of the MRtrix commands of step 6 (default 64; `submit_batch.sh` sets it from `--cpus`); recorded |
 | `BABOFET_BATCH_DIR=<folder>` | where `submit_batch.sh` creates batch folders (default `logs/batches` in the clone) |
+| `BABOFET_BREAK_LOCK=1` | break the lock of a session (or replace a record left at `running`) when its holder cannot be checked; never when it is alive (see [One run at a time per session](#one-run-at-a-time-per-session)) |
 
 For example: `BABOFET_ALLOW_DIRTY=1 bash 00_run_pipeline.sh sub-Aziza ses-01`. The tasks of a
 batch inherit the environment of `submit_batch.sh`.
@@ -527,13 +575,15 @@ only):
 - the large temporaries of the working folder, under `Temporaries`: each file with its size,
   where it was (the working folder, or the node's local disk for step 6), and whether it was
   deleted;
-- a summary of earlier runs of the same session (`PreviousRuns`).
+- a summary of earlier runs of the same session (`PreviousRuns`); a run that ended without
+  closing its record (killed at once) is listed as `interrupted`, with the reason.
 
 Where it goes:
 
 | file | content |
 |---|---|
 | `derivatives/intermediate/svrtk/sub-X/ses-Y/sub-X_ses-Y_provenance.json` | the record, updated during the run |
+| `derivatives/intermediate/svrtk/sub-X/ses-Y/.babofet_dwi_lock/holder.json` | the lock of the session, while a run holds it |
 | `derivatives/{svrtk,mrtrix,csd}/sub-X/ses-Y/sub-X_ses-Y_desc-babofetdwi_provenance.json` | copies, written at the end (success or failure) |
 | `derivatives/svrtk/sub-X/ses-Y/dwi/sub-X_ses-Y_rec-svrtk_dwi.json` | BIDS sidecar: `SkullStripped`, code version, pointer to the record |
 | `derivatives/svrtk/sub-X/ses-Y/dwi/sub-X_ses-Y_desc-tissue_segmentation.json` | sidecar of the segmentation in DWI space: its source (`manualseg` or `longiseg`) and file, code version, pointer to the record |
@@ -546,6 +596,9 @@ The JSON files get the same permissions as the other outputs: those that the uma
 The run **refuses to start when the pipeline has uncommitted changes** (file-mode changes and
 untracked files are ignored), so that every output can be traced to a commit. To run anyway, set
 `BABOFET_ALLOW_DIRTY=1`; the record and the version string then say `dirty`.
+
+The run also refuses to replace a record left at `running` by a run that is still alive (see
+[One run at a time per session](#one-run-at-a-time-per-session)).
 
 ## Known limitations
 
@@ -586,8 +639,8 @@ config/config.sh           paths, parameters, choices (run exclusions table, seg
                            environment name, expected tool versions
 config/env_setup.sh        module loads (INT cluster)
 scripts/                   helpers: nnU-Net brain mask, fieldmap check, reference-stack
-                           selection, padding, provenance, run exclusions, large temporaries,
-                           batches (task, list check, summary), environment check,
+                           selection, padding, provenance, session lock, run exclusions,
+                           large temporaries, batches (task, list check, summary), environment check,
                            dependency download
 tools/                     c3d affine tool, identity transforms, nnU-Net model metadata
 images/                    figures of this README

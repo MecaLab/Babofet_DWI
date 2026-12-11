@@ -11,7 +11,10 @@ as the run goes:
              (full text of the files given, e.g. the table of run exclusions), inputs.
              Refuses to start from a git working tree with uncommitted changes unless
              --allow-dirty. A record left by an earlier run of the same session is
-             summarised under "PreviousRuns".
+             summarised under "PreviousRuns". Refuses to replace a record whose run is
+             still alive (left at "running" by a Slurm job that is still in the queue, or by
+             a process still running on this host); a record left at "running" by a run that
+             has ended is kept as "interrupted" (scripts/session_lock.py).
     step     mark a step as started / finished / failed.
     note     record facts about one run (stack) under "Runs", e.g. the fieldmap check and
              the distortion correction step 1 chose for it.
@@ -25,7 +28,8 @@ as the run goes:
 scripts/temporaries.py adds to the record the large temporaries of the working folder,
 deleted or kept, under "Temporaries".
 
-Exit codes: 0 ok, 2 usage error, 3 refused (dirty working tree).
+Exit codes: 0 ok, 2 usage error, 3 refused (dirty working tree), 4 refused (the record
+belongs to a run that is still alive).
 """
 
 import argparse
@@ -38,6 +42,9 @@ import socket
 import subprocess
 import sys
 import uuid
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import session_lock  # noqa: E402
 
 PIPELINE_NAME = "Babofet_DWI"
 CODE_URL = "https://github.com/MecaLab/Babofet_DWI"
@@ -209,6 +216,7 @@ def environment_info():
             "SLURM_CPUS_PER_TASK", "SLURM_ARRAY_JOB_ID", "SLURM_ARRAY_TASK_ID"]
     env = {k: os.environ[k] for k in keys if k in os.environ}
     env["Host"] = socket.gethostname()
+    env["PipelinePid"] = os.getppid()  # the pipeline's shell, which calls this script
     env["ProvenancePython"] = sys.version.split()[0]
     env["ProvenancePythonPath"] = sys.executable
     return env
@@ -257,9 +265,27 @@ def cmd_start(a):
     if os.path.isfile(a.file):
         try:
             old = read_json(a.file)
-            previous = old.get("PreviousRuns", []) + [summary_of(old)]
         except (OSError, ValueError):
+            old = None
             previous = [{"Note": "unreadable earlier record"}]
+        if old is not None:
+            summary = summary_of(old)
+            run = old.get("Run") or {}
+            if run.get("Status") == "running":
+                # an earlier run that did not close its record: still alive, or ended?
+                state, why = session_lock.holder_state(old.get("Environment") or {})
+                if state == "alive" or (state == "unknown" and not a.break_unknown):
+                    sys.stderr.write(
+                        "ERROR: the provenance record {} belongs to a run started {} that is still "
+                        "running or cannot be checked ({}). This run stops, so as not to replace "
+                        "it.\n".format(a.file, run.get("Start", "?"), why))
+                    if state == "unknown":
+                        sys.stderr.write("If that run has ended, set BABOFET_BREAK_LOCK=1 and run "
+                                         "again.\n")
+                    return 4
+                summary["Run"] = dict(run, Status="interrupted",
+                                      Note="ended without closing its record: {}".format(why))
+            previous = old.get("PreviousRuns", []) + [summary]
 
     configs = {}
     for path in a.config:
@@ -364,6 +390,12 @@ def update_dataset_description(folder, name, pipeline):
 
 def cmd_end(a):
     record = read_json(a.file)
+    if a.if_started_by is not None:
+        env = record.get("Environment") or {}
+        if env.get("PipelinePid") != a.if_started_by or env.get("Host") != socket.gethostname():
+            print("provenance: {} was not started by this run (process {}): left as it is".format(
+                a.file, a.if_started_by))
+            return 0
     record["Run"]["End"] = now()
     record["Run"]["Status"] = a.status
     if a.failed_step:
@@ -441,6 +473,8 @@ def main(argv=None):
     s.add_argument("--subject", required=True)
     s.add_argument("--session", required=True)
     s.add_argument("--allow-dirty", action="store_true")
+    s.add_argument("--break-unknown", action="store_true",
+                   help="replace a record left at running by a run that cannot be checked")
     s.add_argument("--config", nargs="*", default=[])
     s.add_argument("--container", nargs="*", default=[])
     s.add_argument("--input", nargs="*", default=[])
@@ -459,6 +493,8 @@ def main(argv=None):
     s.add_argument("--file", required=True)
     s.add_argument("--status", required=True, choices=["finished", "failed"])
     s.add_argument("--failed-step")
+    s.add_argument("--if-started-by", type=int, metavar="PID",
+                   help="close the record only if the pipeline process PID on this host started it")
     s.add_argument("--outputs", nargs="*", default=[], help="derivative folders to list")
     s.add_argument("--copy-to", nargs="*", default=[], help="paths of copies of the record")
     s.add_argument("--dataset", nargs="*", default=[],
