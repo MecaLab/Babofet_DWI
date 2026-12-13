@@ -4,15 +4,26 @@ RAWDATA_DIR=${BABOFET_BIDS_DIR}/sourcedata/raw
 DERIVATIVES_DIR=${BABOFET_BIDS_DIR}/derivatives
 OUTPUT_TMP_DIR=${DERIVATIVES_DIR}/intermediate/svrtk
 
-# Step 6 reads and writes multi-GB files: it works in a folder created under this directory
-# (the node's local disk), then copies its outputs back to the working folder. Set it empty
-# (BABOFET_LOCAL_DIR=) to work in the working folder. Can be overridden from the shell.
+# Steps 1, 5 and 6 read and write large files: they work in a folder created under this
+# directory (the node's local disk), then copy their outputs back to the working folder (step 1
+# one stack at a time). Set it empty (BABOFET_LOCAL_DIR=) to work in the working folder, on the
+# shared storage. Can be overridden from the shell.
 BABOFET_LOCAL_DIR="${BABOFET_LOCAL_DIR-${TMPDIR:-/tmp}}"
 # Free space step 6 needs there, as a multiple of the size of its DWI input (compressed):
 # about 17, estimated from the file sizes of the largest session seen (inputs, outputs, and the
 # uncompressed copies made by dwi2response). With less free space, step 6 works in the
 # working folder.
 LOCAL_SPACE_FACTOR=18
+# Free space step 1 needs there for one stack, as a multiple of the stack's size in 32-bit
+# floats (voxels x volumes x 4 bytes, scripts/local_space.py): about 10, measured on a
+# finished session (0.39 GB of step-1 files for a 37 MB stack). With less free space, step 1
+# stops with an error before the stack.
+LOCAL_SPACE_FACTOR_STEP1=20
+# Free space step 5 needs there, as a multiple of the size of its DWI reconstruction in 64-bit
+# floats (T2 grid at SVR_DWI_RESOLUTION x volumes of all stacks x 8 bytes,
+# scripts/local_space.py): about 1.1, measured on a large session (7 GB of inputs and
+# outputs, for an estimate of 6.6 GB). With less free space, step 5 stops with an error.
+LOCAL_SPACE_FACTOR_STEP5=2
 
 # Large temporary files of the working folder: by-products of the SVRTK reconstructions and of
 # step 6 that no step reads again, about three quarters of the folder (list and reasons in
