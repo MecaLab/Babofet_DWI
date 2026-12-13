@@ -34,6 +34,7 @@ primate diffusion MRI.* ISBI 2026.
 - [Usage](#usage)
 - [Provenance](#provenance)
 - [Known limitations](#known-limitations)
+- [Tests](#tests)
 - [Repository layout](#repository-layout)
 
 ## Pipeline steps
@@ -78,6 +79,51 @@ outputs are the same either way, except in the headers of the `.mif` files: MRtr
 the commands that wrote them (`mrinfo -property command_history`), with the paths of the local
 folder.
 
+**Steps 1 and 5 work on the node's local disk too**
+([#29](https://github.com/MecaLab/Babofet_DWI/issues/29)). On the same storage, sessions stalled
+for hours to days on three nodes: eddy (step 1) while writing its outlier-free data, and
+`mirtk reconstructDWI` (step 5) between two spherical-harmonic iterations. Both steps therefore
+create a folder under `BABOFET_LOCAL_DIR` (`babofet-step1-<session>-*`,
+`babofet-step5-<session>-*`), run every command there, and copy their outputs back
+(`scripts/local_disk.sh`):
+
+- **Step 1, one stack at a time.** Each stack gets a subfolder with a copy of its raw files (DWI,
+  gradients, sidecar, fieldmap if any; the T2 and its mask when the field comes from the T2).
+  Every command writes there, the nnU-Net brain mask included. At the end of the stack, its
+  outputs are copied back to the working folder (its eddy QC folder replaces the earlier one)
+  and its brain mask to `derivatives/svrtk`, and the subfolder is removed. The local space
+  needed is that of one stack. A stack that fails leaves nothing in the working folder; the
+  stacks processed before it are there.
+- **Step 5.** It copies its inputs (eddy-corrected stacks, gradient tables, transforms to the T2,
+  reference stack and its mask, and the T2), runs mirtk with the local folder bound as `/shared`
+  and the copy of the T2 as `/t2_ref` (the command inside the container is the same as before),
+  and copies its outputs back at the end. With `BABOFET_KEEP_TEMPORARIES=0`, its temporaries
+  (`shCoeff*`, `recon4D`, the simulated signal...) are deleted there rather than copied back,
+  and recorded, as step 6 does; the by-products it removed from the working folder before
+  (`corrected*`, `orig*`, `simulated*`, `stack*`) are removed from both folders.
+- **Space.** Each step estimates the space it needs from image headers
+  (`scripts/local_space.py`) and checks it before it starts (step 1: before each stack).
+  Step 1: `LOCAL_SPACE_FACTOR_STEP1` (20) times the stack in 32-bit floats (voxels × volumes × 4
+  bytes), about 0.7 GB for a stack of 112 × 112 × 24 voxels and 31 volumes (0.39 GB measured).
+  Step 5: `LOCAL_SPACE_FACTOR_STEP5` (2) times its reconstruction in 64-bit floats (the T2's
+  field of view at `SVR_DWI_RESOLUTION`, times the volumes of all stacks, times 8 bytes), about
+  12 GB for six such stacks on a 168 × 206 × 128 grid (7 GB measured). **Unlike step 6, steps
+  1 and 5 do not fall back on the working folder**: when the local disk is short, or
+  `BABOFET_LOCAL_DIR` is not a writable folder, they stop before any tool runs, with an error
+  that gives the space needed and free. Free some space, point `BABOFET_LOCAL_DIR` elsewhere,
+  or set it empty (`BABOFET_LOCAL_DIR=`) to work in the working folder on the shared storage,
+  and run again.
+- **Removal.** The local folder is removed when the step ends, whether it succeeded or failed,
+  and when the job is stopped with SIGTERM (see [A batch of sessions](#a-batch-of-sessions)):
+  the step exits once the running tool has ended, and in a batch every process of the pipeline
+  gets the signal. A step killed at once (`SIGKILL`, a node failure) leaves it behind.
+- **Outputs.** The same files, with the same names and contents, in the working folder and in
+  the derivatives, and the same provenance record (the fieldmap check of step 1 still reads the
+  raw files where they are, so its recorded message does not change). Only text written by the
+  tools into some intermediate files names the local folder instead of the working folder: the
+  command history in the headers of the `.mif` files, eddy's `*.eddy_command_txt`, and the log.
+  With `BABOFET_LOCAL_DIR` empty, both steps work in the working folder as before.
+
 **Large temporaries are deleted at the end of the run.** About three quarters of a working
 folder (11.5 GB of 15.6 GB for a typical session) are files that no step reads again: the
 uncompressed DWI of step 6 (`*_dwi_final_with_b0.mif`, written only to export the gradients),
@@ -85,12 +131,13 @@ copies of derivatives (`*_dwi_final_with_b0.nii.gz`, `*_tensor.mif`, `*_fod_csd.
 by-products of the SVRTK reconstructions (`recon4D.nii.gz`, `_simulated_signal.nii.gz`,
 `shCoeff0.nii.gz` to `shCoeff9.nii.gz`, and a few smaller ones). `scripts/temporaries.py` lists
 them, with the reason for each. With `BABOFET_KEEP_TEMPORARIES=0` (the default), the run deletes
-them once every step has succeeded; step 6, when it works on the node's local disk, deletes its
-own there instead of copying them back. When a step fails, the working folder keeps them all
-(except those of step 6 on the local disk, which are not copied back). Every step from 1a to 7
-can be run again afterwards: none of them reads one of these files without writing it first.
-The log lists the files with their sizes, and so does the provenance record (`Temporaries`).
-`BABOFET_KEEP_TEMPORARIES=1` keeps them, for example to look at a reconstruction.
+them once every step has succeeded; steps 5 and 6, when they work on the node's local disk,
+delete their own there instead of copying them back. When a step fails, the working folder keeps
+them all (except those of steps 5 and 6 on the local disk, which are not copied back). Every
+step from 1a to 7 can be run again afterwards: none of them reads one of these files without
+writing it first. The log lists the files with their sizes, and so does the provenance record
+(`Temporaries`). `BABOFET_KEEP_TEMPORARIES=1` keeps them, for example to look at a
+reconstruction.
 
 ### Step 1 details
 
@@ -183,9 +230,12 @@ the response as `*_response_tournier.txt`.
 
 - Linux, bash. One session takes several hours and uses the CPUs it is given (64 by default
   with the Slurm scripts); the Slurm scripts ask for 250 GB of memory.
-- Free space on the node's local disk for step 6: 18 times the size of the compressed DWI
-  reconstruction, about 25 GB for the largest sessions (see
-  [Pipeline steps](#pipeline-steps)).
+- Free space on the node's local disk (`BABOFET_LOCAL_DIR`, see
+  [Pipeline steps](#pipeline-steps)): for step 6, 18 times the size of the compressed DWI
+  reconstruction, about 25 GB for the largest sessions; for step 5, about 12 GB for a large
+  session; for step 1, under 1 GB (one stack at a time). The steps run one after the other, so
+  the largest of these is what a session needs. On the INT cluster, `$TMPDIR` is `/tmp`, on the
+  node's local disk (760 GB free on the node tested for #19).
 - Space on the shared storage: the working folder of a session grows to about 15 GB during the
   run, and keeps about 4 GB after it (with `BABOFET_KEEP_TEMPORARIES=0`, the default).
 - Tools on the `$PATH` (at INT, through the modules of `config/env_setup.sh`). The run stops if
@@ -289,8 +339,10 @@ and prints what is missing. Every run does both before the first step.
 | `RAWDATA_DIR` | raw data | `${BABOFET_BIDS_DIR}/sourcedata/raw` |
 | `DERIVATIVES_DIR` | derivatives (inputs and outputs) | `${BABOFET_BIDS_DIR}/derivatives` |
 | `OUTPUT_TMP_DIR` | working folder of each session | `${DERIVATIVES_DIR}/intermediate/svrtk` |
-| `BABOFET_LOCAL_DIR` | where step 6 creates its local work folder; empty: step 6 works in the working folder. Can be set from the shell | `$TMPDIR`, or `/tmp` |
-| `LOCAL_SPACE_FACTOR` | free space step 6 needs there, in multiples of the size of the compressed DWI reconstruction | 18 |
+| `BABOFET_LOCAL_DIR` | where steps 1, 5 and 6 create their local work folders; empty: they work in the working folder. Can be set from the shell | `$TMPDIR`, or `/tmp` |
+| `LOCAL_SPACE_FACTOR` | free space step 6 needs there, in multiples of the size of the compressed DWI reconstruction (with less, step 6 works in the working folder) | 18 |
+| `LOCAL_SPACE_FACTOR_STEP1` | free space step 1 needs there for one stack, in multiples of the stack in 32-bit floats (with less, step 1 stops) | 20 |
+| `LOCAL_SPACE_FACTOR_STEP5` | free space step 5 needs there, in multiples of its reconstruction in 64-bit floats (with less, step 5 stops) | 2 |
 | `BABOFET_KEEP_TEMPORARIES` | large temporaries of the working folder (see [Pipeline steps](#pipeline-steps)): `0` deletes them at the end of a successful run, `1` keeps them. Can be set from the shell | `0` |
 | `SVR_B0_RESOLUTION`, `SVR_B0_ITERATIONS` | b=0 super-resolution | 0.5 mm, 6 |
 | `SVR_B1000_RESOLUTION`, `SVR_B1000_ITERATIONS` | b=1000 super-resolution | 0.5 mm, 6 |
@@ -455,8 +507,8 @@ scancel --state=PENDING <array job>
 scancel --signal=TERM --batch <array job>
 ```
 
-A step 6 killed at once leaves its folder on the node's local disk
-(`$TMPDIR/babofet-step6-<session>-*`).
+A step 1, 5 or 6 killed at once leaves its folder on the node's local disk
+(`$TMPDIR/babofet-step{1,5,6}-<session>-*`).
 
 A session must not be in two batches (or a batch and `sbatch_run.sh`) running at the same time:
 both would write its working folder. The frozen copy stays with the batch folder; to delete a
@@ -496,7 +548,7 @@ stay listed under `PreviousRuns`.
 | `BABOFET_DWI_ENV=<name or path>` | use another conda environment than the one of `config/config.sh` |
 | `BABOFET_ALLOW_DIRTY=1` | run even though the clone has uncommitted changes (recorded as dirty) |
 | `BABOFET_ALLOW_VERSION_MISMATCH=1` | run even though a tool or Python package differs from the expected version (recorded) |
-| `BABOFET_LOCAL_DIR=<folder>` | where step 6 creates its local work folder (default `$TMPDIR`, or `/tmp`); empty (`BABOFET_LOCAL_DIR=`): step 6 works in the working folder |
+| `BABOFET_LOCAL_DIR=<folder>` | where steps 1, 5 and 6 create their local work folders (default `$TMPDIR`, or `/tmp`); empty (`BABOFET_LOCAL_DIR=`): they work in the working folder, on the shared storage |
 | `BABOFET_KEEP_TEMPORARIES=1` | keep the large temporaries of the working folder (default `0`: deleted at the end of a successful run); recorded |
 | `BABOFET_THREADS=<n>` | threads of the MRtrix commands of step 6 (default 64; `submit_batch.sh` sets it from `--cpus`); recorded |
 | `BABOFET_BATCH_DIR=<folder>` | where `submit_batch.sh` creates batch folders (default `logs/batches` in the clone) |
@@ -525,8 +577,8 @@ only):
 - the files of the session's derivative folders, with SHA-256 for those written by this run and
   `NotWrittenByThisRun` for the others (leftovers of earlier runs);
 - the large temporaries of the working folder, under `Temporaries`: each file with its size,
-  where it was (the working folder, or the node's local disk for step 6), and whether it was
-  deleted;
+  where it was (the working folder, or the node's local disk for steps 5 and 6), and whether it
+  was deleted;
 - a summary of earlier runs of the same session (`PreviousRuns`).
 
 Where it goes:
@@ -570,8 +622,27 @@ untracked files are ignored), so that every output can be traced to a commit. To
   into DWI space, without a sidecar. Running step 7 again brings the manual one.
 - The working folders of sessions processed by an earlier version keep their large temporaries
   (about 11.5 GB per session) until the session is run again.
-- Only step 6 works on the node's local disk. Steps 1 and 5 also read and write large files on
-  the shared storage, and copying the inputs and outputs of step 6 still goes through it.
+- Steps 1, 5 and 6 work on the node's local disk; the other steps read and write their (smaller)
+  files in the working folder, and the copies of the inputs and outputs of steps 1, 5 and 6 still
+  go through the shared storage. When the local disk is short, step 6 works in the working
+  folder, while steps 1 and 5 stop.
+- A step killed at once (`SIGKILL`, a node failure) leaves its folder on the node's local disk;
+  nothing removes it later.
+
+## Tests
+
+`tests/local_disk/run_tests.sh` checks steps 1 and 5 on the node's local disk without the
+cluster, the data or the containers: it runs both steps on a synthetic session (tiny NIfTI
+images), with MRtrix, FSL, ANTs, nnU-Net and singularity replaced by stand-ins
+(`tests/local_disk/stub_tool.sh`) and the real Python and jq. It compares the local mode with the
+working-folder mode (same files and contents, same derivatives, same provenance notes; no tool
+given a path in the dataset), and checks short space, a folder that cannot be written, a failing
+command, SIGTERM, excluded runs and the temporaries of step 5. It needs bash, Python with nibabel
+and numpy, and jq, and takes about a minute:
+
+```bash
+bash tests/local_disk/run_tests.sh
+```
 
 ## Repository layout
 
@@ -588,7 +659,8 @@ config/env_setup.sh        module loads (INT cluster)
 scripts/                   helpers: nnU-Net brain mask, fieldmap check, reference-stack
                            selection, padding, provenance, run exclusions, large temporaries,
                            batches (task, list check, summary), environment check,
-                           dependency download
+                           dependency download, local disk (steps 1 and 5)
+tests/local_disk/          tests of steps 1 and 5 on the local disk, with stub tools
 tools/                     c3d affine tool, identity transforms, nnU-Net model metadata
 images/                    figures of this README
 ```
