@@ -98,9 +98,16 @@ case "${BABOFET_KEEP_TEMPORARIES}" in
     *) echo "ERROR: BABOFET_KEEP_TEMPORARIES must be 0 or 1, not '${BABOFET_KEEP_TEMPORARIES}'" >&2; exit 2 ;;
 esac
 
-# --- the sessions and their inputs, the exclusion table ---
+# --- the sessions, their inputs, no session in process, the exclusion table ---
+# A session that a live run holds (its lock, or its provenance record left at running) is a
+# problem: its task would only be refused (scripts/session_lock.py).
+CHECK_OPTIONS=(--working "${OUTPUT_TMP_DIR}")
+if [ "${BABOFET_BREAK_LOCK:-0}" = "1" ]; then
+    CHECK_OPTIONS+=(--break-unknown)
+fi
 SESSIONS=$(python3 scripts/batch.py check-list "${LIST}" --rawdata "${RAWDATA_DIR}" \
-               --derivatives "${DERIVATIVES_DIR}" --segmentation "${TISSUE_SEGMENTATION_SOURCE}") \
+               --derivatives "${DERIVATIVES_DIR}" --segmentation "${TISSUE_SEGMENTATION_SOURCE}" \
+               "${CHECK_OPTIONS[@]}") \
     || exit 1
 N_SESSIONS=$(printf '%s\n' "${SESSIONS}" | wc -l | tr -d ' ')
 if [ -n "${EXCLUDE_RUNS_FILE}" ]; then

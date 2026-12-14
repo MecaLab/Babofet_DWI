@@ -132,6 +132,45 @@ stack_count=${#detected_stacks[@]}
 PIPELINE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 provenance() { python3 "${PIPELINE_DIR}/scripts/provenance.py" "$@"; }
 
+# --- One run at a time per session (scripts/session_lock.py) ---
+# The lock of the working folder is taken before anything is written there. If another run
+# holds it (or, below, if the provenance record belongs to a run that is still alive), this run
+# stops at once with exit code 75, without touching the folder. A lock whose holder has ended
+# is broken; one whose holder cannot be checked only with BABOFET_BREAK_LOCK=1.
+EXIT_SESSION_BUSY=75
+LOCK_OPTIONS=()
+if [ "${BABOFET_BREAK_LOCK:-0}" = "1" ]; then
+    LOCK_OPTIONS+=(--break-unknown)
+fi
+LOCK_TOKEN=$(python3 "${PIPELINE_DIR}/scripts/session_lock.py" acquire --dir "${OUTPUT_DIR}" \
+                 --subject "${SUBJECT_ID}" --session "${SESSION_ID}" --pid "$$" \
+                 ${LOCK_OPTIONS[@]+"${LOCK_OPTIONS[@]}"}) || {
+    code=$?
+    if [ "${code}" -eq 4 ]; then
+        exit "${EXIT_SESSION_BUSY}"
+    fi
+    echo "ERROR: could not take the lock of ${OUTPUT_DIR} (session_lock.py exit code ${code})" >&2
+    exit 1
+}
+release_lock() {
+    python3 "${PIPELINE_DIR}/scripts/session_lock.py" release --dir "${OUTPUT_DIR}" \
+        --token "${LOCK_TOKEN}" || echo "WARNING: could not release the lock of ${OUTPUT_DIR}" >&2
+}
+PROVENANCE_STARTED=0
+on_exit() {  # on exit, success or failure: close this run's provenance record, release the lock
+    local code=$?
+    trap - EXIT
+    trap '' TERM INT  # a second signal must not stop the closing (provenance.py inherits this)
+    if [ "${PROVENANCE_STARTED}" = "1" ]; then  # the record is closed only if this run wrote it
+        close_provenance "${code}" || true
+    fi
+    release_lock || true
+    exit "${code}"
+}
+trap on_exit EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+
 export PROVENANCE_FILE="${OUTPUT_DIR}/${SESSION_BASENAME_NODIR}_provenance.json"
 PROVENANCE_NAME="${SESSION_BASENAME_NODIR}_desc-babofetdwi_provenance.json"
 PROVENANCE_COPY_SVRTK="${DERIVATIVES_DIR}/svrtk/${SUBJECT_ID}/${SESSION_ID}/${PROVENANCE_NAME}"
@@ -141,6 +180,9 @@ PROVENANCE_COPY_CSD="${DERIVATIVES_DIR}/csd/${SUBJECT_ID}/${SESSION_ID}/${PROVEN
 PROVENANCE_OPTIONS=()
 if [ "${BABOFET_ALLOW_DIRTY:-0}" = "1" ]; then
     PROVENANCE_OPTIONS+=(--allow-dirty)
+fi
+if [ "${BABOFET_BREAK_LOCK:-0}" = "1" ]; then
+    PROVENANCE_OPTIONS+=(--break-unknown)
 fi
 PROVENANCE_INPUTS=()
 while IFS= read -r f; do
@@ -156,13 +198,6 @@ if [ -n "${EXCLUDE_RUNS_FILE}" ]; then
     PROVENANCE_CONFIG+=("${EXCLUDE_RUNS_FILE}")
 fi
 
-provenance start --file "${PROVENANCE_FILE}" --pipeline-dir "${PIPELINE_DIR}" \
-    --subject "${SUBJECT_ID}" --session "${SESSION_ID}" \
-    ${PROVENANCE_OPTIONS[@]+"${PROVENANCE_OPTIONS[@]}"} \
-    --config "${PROVENANCE_CONFIG[@]}" \
-    --container "${mirtk_path}" "${svrtk_path}" \
-    --input "${PROVENANCE_INPUTS[@]}"
-
 CURRENT_STEP=""
 run_step() {  # run_step <script.sh>: run one step and record its start, end and status
     CURRENT_STEP="${1%.sh}"
@@ -172,10 +207,8 @@ run_step() {  # run_step <script.sh>: run one step and record its start, end and
     CURRENT_STEP=""
 }
 
-close_provenance() {  # on exit, success or failure: close the record and copy it
-    local code=$?
-    trap - EXIT
-    trap '' TERM INT  # a second signal must not stop the closing (provenance.py inherits this)
+close_provenance() {  # close_provenance <exit code>: close the record and copy it (on_exit)
+    local code="$1"
     local status=finished
     local extra=()
     if [ "${code}" -ne 0 ]; then
@@ -184,7 +217,8 @@ close_provenance() {  # on exit, success or failure: close the record and copy i
             extra=(--failed-step "${CURRENT_STEP}")
         fi
     fi
-    provenance end --file "${PROVENANCE_FILE}" --status "${status}" ${extra[@]+"${extra[@]}"} \
+    provenance end --file "${PROVENANCE_FILE}" --if-started-by "$$" --status "${status}" \
+        ${extra[@]+"${extra[@]}"} \
         --outputs "${DERIVATIVES_OUTPUT_DIR_SVRTK}" "${DERIVATIVES_OUTPUT_DIR_SVRTK_XFM}" \
                   "${DERIVATIVES_OUTPUT_DIR_MRTRIX}" "${DERIVATIVES_OUTPUT_DIR_CSD}" \
         --copy-to "${PROVENANCE_COPY_SVRTK}" "${PROVENANCE_COPY_MRTRIX}" "${PROVENANCE_COPY_CSD}" \
@@ -192,11 +226,21 @@ close_provenance() {  # on exit, success or failure: close the record and copy i
                   "${DERIVATIVES_DIR}/mrtrix=mrtrix (Babofet_DWI tensor fit)" \
                   "${DERIVATIVES_DIR}/csd=csd (Babofet_DWI constrained spherical deconvolution)" \
         || echo "provenance: could not close the record ${PROVENANCE_FILE}" >&2
+}
+
+PROVENANCE_STARTED=1  # from here on, a signal may come after the record is written
+provenance start --file "${PROVENANCE_FILE}" --pipeline-dir "${PIPELINE_DIR}" \
+    --subject "${SUBJECT_ID}" --session "${SESSION_ID}" \
+    ${PROVENANCE_OPTIONS[@]+"${PROVENANCE_OPTIONS[@]}"} \
+    --config "${PROVENANCE_CONFIG[@]}" \
+    --container "${mirtk_path}" "${svrtk_path}" \
+    --input "${PROVENANCE_INPUTS[@]}" || {
+    code=$?
+    if [ "${code}" -eq 4 ]; then
+        exit "${EXIT_SESSION_BUSY}"
+    fi
     exit "${code}"
 }
-trap close_provenance EXIT
-trap 'exit 143' TERM
-trap 'exit 130' INT
 
 # the excluded runs of the session, with their reasons, under "Runs" of the record
 while IFS=$'\t' read -r run reason date decided_by; do
