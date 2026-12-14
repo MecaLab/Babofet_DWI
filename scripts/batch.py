@@ -15,11 +15,15 @@ A batch folder holds:
 
 usage:
   batch.py check-list LIST --rawdata DIR --derivatives DIR --segmentation manualseg|longiseg
+                      [--working DIR] [--break-unknown]
       Checks the list of sessions: one session per line, subject and session separated by
       spaces or a tab (sub-A ses-01); empty lines and lines starting with # are ignored. Each
       session must appear once and have its inputs: DWI runs, the T2 reconstruction (or its
-      brainbg image) and mask, and the tissue segmentation of step 7. Prints the sessions,
-      tab-separated, one per line. Lists every problem found.
+      brainbg image) and mask, and the tissue segmentation of step 7. With --working (the
+      working folders, OUTPUT_TMP_DIR), no session may be in process: neither a lock held by
+      a live run nor a provenance record left at running by a live run (scripts/session_lock.py;
+      one that cannot be checked is a problem too, unless --break-unknown). Prints the
+      sessions, tab-separated, one per line. Lists every problem found.
   batch.py info FOLDER --set KEY=VALUE ...
       Adds keys to batch.json (created if missing).
   batch.py status FOLDER --task N --event start|end [--log FILE] [--exit-code N]
@@ -43,12 +47,15 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import session_lock  # noqa: E402
 from provenance import now, parse_time, read_json, write_json  # noqa: E402
 
 SUBJECT_PATTERN = re.compile(r"^sub-[A-Za-z0-9]+$")
 SESSION_PATTERN = re.compile(r"^ses-[A-Za-z0-9]+$")
 SEGMENTATION_SOURCES = ("manualseg", "longiseg")
 
+# exit code of 00_run_pipeline.sh when the session is being processed by another run
+EXIT_SESSION_BUSY = 75
 SIGNALS = {130: "interrupted (SIGINT)", 137: "killed (SIGKILL: memory or time limit)",
            143: "terminated (SIGTERM: time limit or scancel)"}
 # sacct states of a task that left no end status
@@ -131,11 +138,43 @@ def missing_inputs(subject, session, rawdata, derivatives, segmentation):
     return missing
 
 
+def in_process(subject, session, working, break_unknown):
+    """Why the session must not be submitted now (a live run holds it), or None."""
+    folder = os.path.join(working, subject, session)
+    lock = session_lock.lock_path(folder)
+    if os.path.isdir(lock):
+        holder = session_lock.read_holder(lock)
+        state, why = session_lock.holder_state(holder) if holder else session_lock.UNREADABLE
+        if state == "alive" or (state == "unknown" and not break_unknown):
+            return "being processed by another run, which holds the lock {}: {} ({}){}".format(
+                lock, session_lock.describe(holder), why,
+                "; if it has ended, delete the lock or set BABOFET_BREAK_LOCK=1"
+                if state == "unknown" else "")
+    record = os.path.join(folder, "{}_{}_provenance.json".format(subject, session))
+    if os.path.isfile(record):
+        try:
+            run = read_json(record)
+        except (OSError, ValueError):
+            return None
+        if (run.get("Run") or {}).get("Status") == "running":
+            state, why = session_lock.holder_state(run.get("Environment") or {})
+            if state == "alive" or (state == "unknown" and not break_unknown):
+                return "its provenance record {} belongs to a run started {} that is {} ({}){}" \
+                    .format(record, (run.get("Run") or {}).get("Start", "?"),
+                    "still running" if state == "alive" else "running or cannot be checked", why,
+                    "; if it has ended, set BABOFET_BREAK_LOCK=1" if state == "unknown" else "")
+    return None
+
+
 def cmd_check_list(a):
     sessions, problems = read_list(a.list)
     for number, subject, session in sessions:
         for m in missing_inputs(subject, session, a.rawdata, a.derivatives, a.segmentation):
             problems.append("line {}: {} {}: {}".format(number, subject, session, m))
+        if a.working:
+            busy = in_process(subject, session, a.working, a.break_unknown)
+            if busy:
+                problems.append("line {}: {} {}: {}".format(number, subject, session, busy))
     if problems:
         for problem in problems:
             sys.stderr.write("batch: {}\n".format(problem))
@@ -229,6 +268,9 @@ def cmd_status(a):
         # the record of this job tells whether the run finished; the exit code says the rest
         if run_status == "finished" and a.exit_code == 0:
             status["Status"] = "finished"
+        elif a.exit_code == EXIT_SESSION_BUSY and not a.signal:
+            status["Status"] = "refused"
+            details.append("the session is being processed by another run; nothing written")
         elif a.signal or a.exit_code in SIGNALS:
             status["Status"] = "killed"
         elif run_status is None and a.exit_code == 0:
@@ -236,7 +278,7 @@ def cmd_status(a):
             details.append("exit code 0, but no provenance record of this job")
         else:
             status["Status"] = "failed"
-        if run_status is None and a.exit_code != 0:
+        if run_status is None and a.exit_code != 0 and status["Status"] != "refused":
             details.append("stopped before its provenance record")
         if a.signal:
             details.append("received SIG{}".format(a.signal))
@@ -349,7 +391,8 @@ def cmd_summary(a):
     counts = {}
     for row in rows:
         counts[row["status"]] = counts.get(row["status"], 0) + 1
-    order = ["finished", "failed", "killed", "cancelled", "running", "pending", "unknown"]
+    order = ["finished", "failed", "killed", "cancelled", "refused", "running", "pending",
+             "unknown"]
     keys = [k for k in order if k in counts] + sorted(k for k in counts if k not in order)
     text = ["Batch {}".format(os.path.basename(folder)),
             "Code {} (commit {}), submitted {} by {}".format(
@@ -364,7 +407,8 @@ def cmd_summary(a):
                 "{} {}".format(counts[k], k) for k in keys))]
     not_finished = [r for r in rows if r["status"] != "finished"]
     finished = [r for r in rows if r["status"] == "finished"]
-    to_rerun = [r for r in not_finished if r["status"] not in ("running", "pending")]
+    to_rerun = [r for r in not_finished if r["status"] not in ("running", "pending", "refused")]
+    refused = [r for r in not_finished if r["status"] == "refused"]
     if not_finished:
         text += ["", "Not finished:"]
         for r in not_finished:
@@ -391,6 +435,10 @@ def cmd_summary(a):
         text.append("")
     elif os.path.exists(unfinished):
         os.remove(unfinished)
+    if refused:
+        text.append("The {} refused session(s) were being processed by another run when their "
+                    "task started: they are not in unfinished_sessions.tsv.".format(len(refused)))
+        text.append("")
     with open(os.path.join(folder, "summary.tsv"), "w", encoding="utf-8") as f:
         f.write("\t".join(TSV_COLUMNS) + "\n")
         for r in rows:
@@ -412,6 +460,11 @@ def main(argv=None):
     s.add_argument("--rawdata", required=True)
     s.add_argument("--derivatives", required=True)
     s.add_argument("--segmentation", required=True, choices=SEGMENTATION_SOURCES)
+    s.add_argument("--working", default="",
+                   help="the working folders (OUTPUT_TMP_DIR): refuse sessions a live run holds")
+    s.add_argument("--break-unknown", action="store_true",
+                   help="accept sessions held by a run that cannot be checked "
+                        "(BABOFET_BREAK_LOCK=1)")
     s = sub.add_parser("info")
     s.add_argument("folder")
     s.add_argument("--set", nargs="+", required=True, metavar="KEY=VALUE")
