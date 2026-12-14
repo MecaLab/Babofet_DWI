@@ -2,7 +2,7 @@
 #SBATCH -J babofet
 #SBATCH -p interactive
 #SBATCH --ntasks-per-node=1
-#SBATCH --mem=250GB 
+#SBATCH --mem=300GB
 #SBATCH -t 150:00:00
 #SBATCH -N 1
 #SBATCH -o ./logs2/%j.out

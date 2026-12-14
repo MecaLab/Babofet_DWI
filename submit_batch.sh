@@ -27,7 +27,7 @@ options:
                        (default: the list's file name without extension)
   --max-running N      at most N sessions at once (default 4)
   --partition NAME     Slurm partition (default interactive)
-  --mem SIZE           memory per session (default 250GB)
+  --mem SIZE           memory per session (default 300GB)
   --cpus N             CPUs per session; step 6 uses N threads (default 64)
   --time LIMIT         time limit per session (default 150:00:00)
   --exclude NODES      nodes not to use, as for sbatch --exclude (default none)
@@ -43,7 +43,7 @@ EOF
 NAME=""
 MAX_RUNNING=4
 PARTITION=interactive
-MEM=250GB
+MEM=300GB
 CPUS=64
 TIME_LIMIT=150:00:00
 EXCLUDE_NODES=""
