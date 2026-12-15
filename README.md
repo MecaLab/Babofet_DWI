@@ -425,6 +425,7 @@ bash submit_batch.sh --dry-run --max-running 2 --exclude node17 sessions.txt
 | `--cpus N` | CPUs per session (`--cpus-per-task`); step 6 uses N threads | 64 |
 | `--time LIMIT` | time limit per session | `150:00:00` |
 | `--exclude NODES` | nodes not to use, as for `sbatch --exclude` | none |
+| `--exclusive` | give each session a whole node (`sbatch --exclusive`); see below | off |
 | `--dry-run` | check the list and show what would be submitted; create nothing | |
 
 Before submitting, the script checks:
@@ -437,6 +438,16 @@ Before submitting, the script checks:
   [One run at a time per session](#one-run-at-a-time-per-session)); the dry run says it too;
 - the table of run exclusions;
 - the code: the clone must have no uncommitted changes, unless `BABOFET_ALLOW_DIRTY=1`.
+
+**Memory and `--exclusive`.** A session needs its peak memory (up to about 265 GB with 64
+CPUs) only during step 5, about 2 h of a run of 4 to 13 h; most of the run needs a few GB. On
+a cluster where Slurm places jobs by their CPUs only (memory is not a consumable resource),
+`--mem` does not keep sessions apart: several sessions, or other users' jobs, can share a node,
+and two sessions in step 5 at the same time can need more memory than the node has (a node
+failure, or processes stalled on the shared storage). `scontrol show config | grep
+SelectTypeParameters` says which case applies: memory is counted when the value ends in
+`_Memory` (or is `CR_Memory`). Where it is not counted, use `--exclusive`: each session then
+gets a whole node, and the node's other CPUs stay idle.
 
 It then creates the batch folder, under `logs/batches/` of the clone (or under
 `BABOFET_BATCH_DIR`), named by date, time and batch name, and submits two jobs: the job array,

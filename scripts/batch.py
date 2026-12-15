@@ -398,9 +398,10 @@ def cmd_summary(a):
             "Code {} (commit {}), submitted {} by {}".format(
                 info.get("Version", "?"), info.get("Commit", "?"), info.get("Created", "?"),
                 info.get("User", "?")),
-            "Slurm array job {}, at most {} at once; {} CPUs, {} memory, {} per session".format(
+            "Slurm array job {}, at most {} at once; {} CPUs, {} memory, {} per session{}".format(
                 info.get("ArrayJobId", "?"), info.get("MaxRunning", "?"), info.get("Cpus", "?"),
-                info.get("Mem", "?"), info.get("Time", "?")),
+                info.get("Mem", "?"), info.get("Time", "?"),
+                ", a whole node each" if info.get("Exclusive") == "1" else ""),
             "Summary of {}".format(now()),
             "",
             "{} session(s): {}".format(len(rows), ", ".join(
