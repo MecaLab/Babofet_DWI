@@ -31,6 +31,8 @@ options:
   --cpus N             CPUs per session; step 6 uses N threads (default 64)
   --time LIMIT         time limit per session (default 150:00:00)
   --exclude NODES      nodes not to use, as for sbatch --exclude (default none)
+  --exclusive          give each session a whole node (sbatch --exclusive): no other job,
+                       from the batch or from other users, shares its node (default off)
   --dry-run            check the list and show what would be submitted; create nothing
   -h, --help           this help
 
@@ -47,6 +49,7 @@ MEM=250GB
 CPUS=64
 TIME_LIMIT=150:00:00
 EXCLUDE_NODES=""
+EXCLUSIVE=0
 DRY_RUN=0
 LIST=""
 while [ "$#" -gt 0 ]; do
@@ -58,6 +61,7 @@ while [ "$#" -gt 0 ]; do
         --cpus) CPUS="${2:?--cpus needs a value}"; shift 2 ;;
         --time) TIME_LIMIT="${2:?--time needs a value}"; shift 2 ;;
         --exclude) EXCLUDE_NODES="${2:?--exclude needs a value}"; shift 2 ;;
+        --exclusive) EXCLUSIVE=1; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         -h|--help) usage; exit 0 ;;
         -*) echo "ERROR: unknown option $1" >&2; usage >&2; exit 2 ;;
@@ -135,10 +139,18 @@ EXCLUDE_OPTIONS=()
 if [ -n "${EXCLUDE_NODES}" ]; then
     EXCLUDE_OPTIONS+=(--exclude "${EXCLUDE_NODES}")
 fi
+# --exclusive for the tasks only: on a cluster that places jobs by CPUs alone, --mem does not
+# keep two sessions (or another user's job) off the same node, and two sessions in step 5
+# together can need more memory than the node has (see README, "A batch of sessions")
+EXCLUSIVE_OPTIONS=()
+if [ "${EXCLUSIVE}" = "1" ]; then
+    EXCLUSIVE_OPTIONS+=(--exclusive)
+fi
 ARRAY_OPTIONS=(--job-name "babofet-${NAME}" --array "1-${N_SESSIONS}%${MAX_RUNNING}"
                --partition "${PARTITION}" --mem "${MEM}" --cpus-per-task "${CPUS}"
                --time "${TIME_LIMIT}" --nodes 1 --ntasks 1
                ${EXCLUDE_OPTIONS[@]+"${EXCLUDE_OPTIONS[@]}"}
+               ${EXCLUSIVE_OPTIONS[@]+"${EXCLUSIVE_OPTIONS[@]}"}
                --signal "B:TERM@300"
                --chdir "${FOLDER}/code" --output "${FOLDER}/logs/slurm-%A_%a.out")
 SUMMARY_OPTIONS=(--job-name "babofet-${NAME}-summary" --partition "${PARTITION}" --mem 2GB
@@ -149,7 +161,7 @@ SUMMARY_OPTIONS=(--job-name "babofet-${NAME}-summary" --partition "${PARTITION}"
 echo "Batch ${NAME}: ${N_SESSIONS} session(s) from ${LIST}"
 printf '%s\n' "${SESSIONS}" | tr '\t' ' ' | sed 's/^/  /'
 echo "Code: ${DESCRIBE} (${VERSION}$([ -n "${DIRTY_FILES}" ] && echo ", uncommitted changes allowed"))"
-echo "Per session: partition ${PARTITION}, ${CPUS} CPUs, ${MEM}, ${TIME_LIMIT}; at most ${MAX_RUNNING} at once${EXCLUDE_NODES:+; not on ${EXCLUDE_NODES}}"
+echo "Per session: partition ${PARTITION}, ${CPUS} CPUs, ${MEM}, ${TIME_LIMIT}$([ "${EXCLUSIVE}" = "1" ] && echo ", a whole node"); at most ${MAX_RUNNING} at once${EXCLUDE_NODES:+; not on ${EXCLUDE_NODES}}"
 echo "Large temporaries: BABOFET_KEEP_TEMPORARIES=${BABOFET_KEEP_TEMPORARIES}"
 echo "Batch folder: ${FOLDER}"
 
@@ -208,6 +220,7 @@ python3 scripts/batch.py info "${FOLDER}" --set "Name=${NAME}" "Created=$(date +
     "Commit=${COMMIT}" "Describe=${DESCRIBE}" "Version=${VERSION}" \
     "Sessions=${N_SESSIONS}" "MaxRunning=${MAX_RUNNING}" "Partition=${PARTITION}" \
     "Mem=${MEM}" "Cpus=${CPUS}" "Time=${TIME_LIMIT}" "Exclude=${EXCLUDE_NODES}" \
+    "Exclusive=${EXCLUSIVE}" \
     "BABOFET_KEEP_TEMPORARIES=${BABOFET_KEEP_TEMPORARIES}" \
     "BABOFET_ALLOW_DIRTY=${BABOFET_ALLOW_DIRTY:-0}" \
     "BABOFET_ALLOW_VERSION_MISMATCH=${BABOFET_ALLOW_VERSION_MISMATCH:-0}"
