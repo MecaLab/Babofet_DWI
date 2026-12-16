@@ -236,7 +236,8 @@ the response as `*_response_tournier.txt`.
 ## Requirements
 
 - Linux, bash. One session takes several hours and uses the CPUs it is given (64 by default
-  with the Slurm scripts); the Slurm scripts ask for 250 GB of memory.
+  with the Slurm scripts); the Slurm scripts ask for 300 GB of memory (peaks of up to
+  263 GiB were measured with 64 CPUs).
 - Free space on the node's local disk (`BABOFET_LOCAL_DIR`, see
   [Pipeline steps](#pipeline-steps)): for step 6, 18 times the size of the compressed DWI
   reconstruction, about 25 GB for the largest sessions; for step 5, about 12 GB for a large
@@ -479,7 +480,7 @@ bash submit_batch.sh --dry-run --max-running 2 --exclude node17 sessions.txt
 | `--name NAME` | name of the batch, in its folder and job names | the list's file name without extension |
 | `--max-running N` | at most N sessions at once | 4 |
 | `--partition NAME` | Slurm partition | `interactive` |
-| `--mem SIZE` | memory per session | `250GB` |
+| `--mem SIZE` | memory per session | `300GB` |
 | `--cpus N` | CPUs per session (`--cpus-per-task`); step 6 uses N threads | 64 |
 | `--time LIMIT` | time limit per session | `150:00:00` |
 | `--exclude NODES` | nodes not to use, as for `sbatch --exclude` | none |
