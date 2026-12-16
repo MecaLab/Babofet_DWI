@@ -278,6 +278,9 @@ for file_path in "${detected_stacks[@]}"; do
     MPORDER=$(python3 -c "import nibabel as nib; print(nib.load('$OUTPUT_DIR/${basename}_biascorr.nii.gz').shape[2] - 1)")
     echo "Using mporder = $MPORDER"
 
+    # --initrand=1 seeds the random choice of the voxels (--nvoxhp) on which eddy estimates its
+    # hyperparameters; without it, two runs on the same inputs differ from the first estimate on.
+    # eddy is still not bit-reproducible with several threads (see the README, Known limitations).
     EDDY_CMD="eddy diffusion \
                 --imain=\"$OUTPUT_DIR/${basename}_biascorr.nii.gz\" \
                 --mask=\"$DILATED2_BRAIN_MASK\" \
@@ -290,6 +293,7 @@ for file_path in "${detected_stacks[@]}"; do
                 --repol \
                 --ol_nstd=4 \
                 --nvoxhp=5000 \
+                --initrand=1 \
                 --niter=8 \
                 --fwhm=10,8,4,2,0,0,0,0 \
                 --ol_type=sw \

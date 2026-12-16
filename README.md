@@ -125,6 +125,12 @@ The log lists the files with their sizes, and so does the provenance record (`Te
   the T2-based field with it. `eddy_quad` gets the same file as eddy. Step 1 stops when the DWI
   sidecar has no valid `PhaseEncodingDirection` (`i`, `j` or `k`, optionally with `-`) or
   `TotalReadoutTime`.
+- **eddy random seed.** eddy estimates the hyperparameters of its Gaussian-process model on
+  voxels drawn at random (`--nvoxhp=5000`). Step 1 seeds this draw (`--initrand=1`). Without a
+  seed, two runs on the same inputs differ from the first estimate on. The seed does not make
+  eddy more accurate (it fixes one draw among others); it removes most of the run-to-run
+  variation, so that two versions of the pipeline can be compared on the same session. eddy is
+  still not bit-reproducible (see [Known limitations](#known-limitations)).
 - **JSON sidecar.** `mrconvert -json_import` rejects arrays that are not all numbers or all
   strings (for example `DeidentificationMethodCodeSequence`, a list of objects, in some raw
   sidecars). Step 1 writes a copy of the sidecar without such entries
@@ -611,6 +617,17 @@ The run also refuses to replace a record left at `running` by a run that is stil
   with TOPUP), and its field was too strong by the voxel size along the phase encoding (the
   displacement in mm was used as if in voxels). Stacks corrected this way by an earlier version
   must be processed again.
+- eddy (step 1) is not bit-reproducible, so two runs of a session on the same inputs give
+  slightly different results in every step from eddy on. With the seed (`--initrand=1`), two
+  runs of eddy are identical up to the end of its volume-to-volume stage, then drift apart in
+  the slice-to-volume stage (first difference in the 7th significant digit, probably the order
+  of floating-point sums across the 64 threads). Measured on one stack (one b=0, 30 b=1000
+  volumes), between two runs: the diffusion-weighted volumes, as a block, placed 0.13 mm and
+  0.13° apart relative to the b=0, and a median relative difference of 2.3 % in the corrected
+  image. Without the seed (earlier versions): 0.49 mm, 0.66° and 5.6 %. Most of the block's
+  shift comes from eddy's post-eddy alignment of shells to the b=0, which depends on the
+  estimated hyperparameters. Sessions processed by an earlier version do not need to be
+  processed again for this: their eddy result is one draw of the same variation.
 - Sessions processed by an earlier version have their FOD and response only in the working
   folder (`*_fod_csd.{mif,nii.gz}`, `*_response_tournier.txt`). Running step 6 again writes
   them to `derivatives/csd`.
