@@ -1,6 +1,7 @@
 #!/bin/bash
 set -e -u -o pipefail
 source config/config.sh
+source scripts/local_disk.sh
 
 # ==============================================================================
 # STEP 6: RECONSTRUCT HIGH-RESOLUTION DWI SIGNAL (OPTION B: FORCED TRANSFORMS)
@@ -11,6 +12,49 @@ source config/config.sh
 #   single 3D volume to the -dofin flag to bypass the parser behavior.
 #
 # ==============================================================================
+
+# --- Where to work ---
+# mirtk reconstructDWI writes several GB in its working folder (the reconstruction, the
+# simulated signal, recon4D.nii.gz, one shCoeff file per iteration). On the shared storage it
+# has stalled between two iterations (#29). The step therefore copies its inputs to a folder on
+# the node's local disk (scripts/local_disk.sh), binds that folder as /shared in the container
+# (the paths inside the container do not change), and copies its outputs back at the end.
+SHARED_OUTPUT_DIR="${OUTPUT_DIR}"
+T2_DIR=$(dirname "${T2W_RECONSTRUCTED}")
+STEP5_INPUTS=()
+local_disk_start 5 || exit 1
+if [ -n "${LOCAL_STEP_DIR}" ]; then
+    # the files this step reads from the working folder
+    shared_stacks=( $(ls "${SHARED_OUTPUT_DIR}"/${SUBJECT_ID}_${SESSION_ID}_*run-*_dwi_eddycorr.nii.gz 2>/dev/null | sort || true) )
+    if [ "${#shared_stacks[@]}" -eq 0 ]; then
+        echo "ERROR: no eddy-corrected stack ${SUBJECT_ID}_${SESSION_ID}_*run-*_dwi_eddycorr.nii.gz in ${SHARED_OUTPUT_DIR}" >&2
+        exit 1
+    fi
+    reference=$(cat "${SHARED_OUTPUT_DIR}/reference_stack.txt")
+    STEP5_INPUTS=(reference_stack.txt "${reference}_brain_mask_eddycorr_dilated.nii.gz")
+    for stack_path in "${shared_stacks[@]}"; do
+        stack=$(basename "${stack_path}" _dwi_eddycorr.nii.gz)
+        STEP5_INPUTS+=("${stack}_dwi_eddycorr.nii.gz" "${stack}_gradients.b" "${stack}_to_T2.dof")
+    done
+    if [[ " ${STEP5_INPUTS[*]} " != *" ${reference}_to_T2.dof "* ]]; then
+        STEP5_INPUTS+=("${reference}_to_T2.dof")
+    fi
+    need_kb=$(python3 scripts/local_space.py reconstruction --t2 "${T2W_RECONSTRUCTED}" \
+                  --resolution "${SVR_DWI_RESOLUTION}" "${shared_stacks[@]}")
+    local_disk_check "$(( need_kb * LOCAL_SPACE_FACTOR_STEP5 ))" "Step 5" || exit 1
+    mkdir "${LOCAL_STEP_DIR}/work" "${LOCAL_STEP_DIR}/t2"
+    for f in "${STEP5_INPUTS[@]}"; do
+        if [ ! -f "${SHARED_OUTPUT_DIR}/${f}" ]; then
+            echo "ERROR: no ${f} in ${SHARED_OUTPUT_DIR}" >&2
+            exit 1
+        fi
+        cp "${SHARED_OUTPUT_DIR}/${f}" "${LOCAL_STEP_DIR}/work/"
+    done
+    # the T2, bound as /t2_ref as before
+    cp "${T2W_RECONSTRUCTED}" "${LOCAL_STEP_DIR}/t2/"
+    T2_DIR="${LOCAL_STEP_DIR}/t2"
+    OUTPUT_DIR="${LOCAL_STEP_DIR}/work"
+fi
 
 # --- Configuration ---
 PAD_SCRIPT_PATH="scripts/pad_stacks.py"
@@ -131,7 +175,6 @@ done
 # --- Run DWI Reconstruction ---
 echo "--- Assembling and executing mirtk reconstructDWI ---"
 
-T2_DIR=$(dirname "${T2W_RECONSTRUCTED}")
 T2_NAME=$(basename "${T2W_RECONSTRUCTED}")
 
 
@@ -163,9 +206,26 @@ singularity run \
 
 echo
 echo "--- DWI Reconstruction complete! ---"
-echo "High-resolution DWI signal saved to: ${OUTPUT_DWI_PATH}"
 
 cp "${OUTPUT_DIR}/shCoeff9.nii.gz" "${DERIVATIVES_OUTPUT_DIR_SVRTK}/${SESSION_BASENAME}_rec-svrtk_SH.nii.gz"
 
 # (-f: a pattern that matches no file is not an error)
 rm -f "${OUTPUT_DIR}"/{corrected,orig,simulated,stack}*.nii.gz
+
+# --- Copy the outputs back to the working folder ---
+if [ -n "${LOCAL_STEP_DIR}" ]; then
+    # as above, in the working folder too (files of earlier steps or runs), as before
+    rm -f "${SHARED_OUTPUT_DIR}"/{corrected,orig,simulated,stack}*.nii.gz
+    if [ "${BABOFET_KEEP_TEMPORARIES}" = "0" ]; then
+        # the temporaries (scripts/temporaries.py) are deleted here rather than copied back
+        python3 scripts/temporaries.py clean --dir "${OUTPUT_DIR}" \
+            --session-basename "${SESSION_BASENAME}" --file "${PROVENANCE_FILE:-}" \
+            --where "node local disk of step 5, not copied back" \
+            || echo "WARNING: some temporaries of ${OUTPUT_DIR} are copied back" >&2
+    fi
+    echo "Copying the outputs back to ${SHARED_OUTPUT_DIR} ($(du -sk "${OUTPUT_DIR}" | awk '{printf "%.1f", $1 / 1048576}') GB in ${OUTPUT_DIR}, inputs included)"
+    # (the inputs are already there)
+    local_disk_copy_back "${OUTPUT_DIR}" "${SHARED_OUTPUT_DIR}" "${STEP5_INPUTS[@]}"
+fi
+
+echo "High-resolution DWI signal saved to: ${SHARED_OUTPUT_DIR}/$(basename "${OUTPUT_DWI_PATH}")"

@@ -17,9 +17,16 @@
 #
 # The step stops at the first failing command: a stack that fails must not go on with
 # files left in the working folder by an earlier run.
+#
+# Where it works: on the node's local disk, one stack at a time (scripts/local_disk.sh). Each
+# stack gets a folder under BABOFET_LOCAL_DIR with a copy of its raw files; every command runs
+# there; at the end of the stack, its outputs are copied back to the working folder and its
+# brain mask to the derivatives, and the folder is removed. With BABOFET_LOCAL_DIR empty, the
+# step works in the working folder.
 # ==============================================================================
 set -e -o pipefail
 source config/config.sh
+source scripts/local_disk.sh
 
 # note_run <run> KEY=VALUE...: record per-run facts in the session's provenance record
 # (only when the step runs from 00_run_pipeline.sh, which creates the record)
@@ -37,6 +44,15 @@ if [ "${#detected_stacks[@]}" -eq 0 ]; then
     echo "ERROR: no DWI stack ${SUBJECT_ID}_${SESSION_ID}_*run-*_dwi.nii.gz in ${SESSION_RAW_DATA_DIR}" >&2
     exit 1
 fi
+
+# --- Where to work ---
+# On the shared storage, eddy has stalled for a day while writing its outputs (#29). Each stack
+# is therefore processed in its own folder on the node's local disk, inside LOCAL_STEP_DIR
+# (removed on exit, success or failure, and when the job is stopped): the local space needed
+# is that of one stack.
+SHARED_OUTPUT_DIR="${OUTPUT_DIR}"
+SHARED_BRAIN_MASK_DIR="${DERIVATIVES_DIR}/svrtk/${SUBJECT_ID}/${SESSION_ID}/dwi"
+local_disk_start 1 || exit 1
 
 for file_path in "${detected_stacks[@]}"; do
 
@@ -59,6 +75,31 @@ for file_path in "${detected_stacks[@]}"; do
 
     RAW_FMAP_NII="${SESSION_FMAP_DATA_DIR}/${basename_fmap}_epi.nii.gz"
     RAW_FMAP_JSON="${SESSION_FMAP_DATA_DIR}/${basename_fmap}_epi.json"
+    # the fieldmap check reads the raw files where they are: its message, recorded in the
+    # provenance record, is then the same wherever the step works
+    FMAP_CHECK_FILES=("$RAW_NII" "$RAW_JSON" "$RAW_FMAP_NII" "$RAW_FMAP_JSON")
+
+    # --- Where this stack is processed (see "Where to work" above) ---
+    OUTPUT_DIR="${SHARED_OUTPUT_DIR}"
+    BRAIN_MASK_DIR="${SHARED_BRAIN_MASK_DIR}"
+    T2_IMAGE="${T2W_RECONSTRUCTED}"
+    T2_MASK="${T2W_RECONSTRUCTED_MASK}"
+    if [ -n "${LOCAL_STEP_DIR}" ]; then
+        STACK_LOCAL_DIR="${LOCAL_STEP_DIR}/${basename}"
+        STACK_KB=$(python3 scripts/local_space.py stack "$RAW_NII")
+        local_disk_check "$(( STACK_KB * LOCAL_SPACE_FACTOR_STEP1 ))" "Step 1, ${basename}" || exit 1
+        mkdir -p "${STACK_LOCAL_DIR}/work" "${STACK_LOCAL_DIR}/inputs" "${STACK_LOCAL_DIR}/derivatives"
+        # the raw files of the stack, and its fieldmap if any (a missing file keeps its path:
+        # the command that needs it fails as it would in the working folder)
+        for var in RAW_NII RAW_BVEC RAW_BVAL RAW_JSON RAW_FMAP_NII RAW_FMAP_JSON; do
+            if [ -f "${!var}" ]; then
+                cp "${!var}" "${STACK_LOCAL_DIR}/inputs/"
+                printf -v "${var}" '%s' "${STACK_LOCAL_DIR}/inputs/$(basename "${!var}")"
+            fi
+        done
+        OUTPUT_DIR="${STACK_LOCAL_DIR}/work"
+        BRAIN_MASK_DIR="${STACK_LOCAL_DIR}/derivatives"
+    fi
 
     # --- JSON SIDECAR FOR MRTRIX, EDDY AND EDDY QC ---
     # mrconvert -json_import rejects arrays that are not all numbers or all strings, such as
@@ -146,7 +187,8 @@ for file_path in "${detected_stacks[@]}"; do
 
 
     # extract brain mask with nnunet (conda env activated by 00_run_pipeline.sh)
-    BRAIN_MASK="${DERIVATIVES_DIR}/svrtk/${SUBJECT_ID}/${SESSION_ID}/dwi/${basename}_desc-brain_mask.nii.gz"
+    # (in the derivatives; on the local disk, copied there at the end of the stack)
+    BRAIN_MASK="${BRAIN_MASK_DIR}/${basename}_desc-brain_mask.nii.gz"
 
     python3 scripts/nnunet_brainmask.py \
         -i "$OUTPUT_DIR/${basename}_b0_denoised.nii.gz" \
@@ -169,7 +211,7 @@ for file_path in "${detected_stacks[@]}"; do
     # ones without fieldmap, get their distortion field from the T2 (eddy section below).
     TOPUP_ENABLED=false
     if [[ -f "$RAW_FMAP_NII" && -f "$RAW_FMAP_JSON" ]]; then
-        FMAP_CHECK=$(python3 scripts/check_fieldmap.py "$RAW_NII" "$RAW_JSON" "$RAW_FMAP_NII" "$RAW_FMAP_JSON")
+        FMAP_CHECK=$(python3 scripts/check_fieldmap.py "${FMAP_CHECK_FILES[@]}")
         IFS='|' read -r FMAP_STATUS _ FMAP_PE_VECTOR FMAP_DETAIL <<< "$FMAP_CHECK"
         echo "Fieldmap check: ${FMAP_STATUS} (${FMAP_DETAIL})"
         if [ "$FMAP_STATUS" = "reversed" ]; then
@@ -278,6 +320,9 @@ for file_path in "${detected_stacks[@]}"; do
     MPORDER=$(python3 -c "import nibabel as nib; print(nib.load('$OUTPUT_DIR/${basename}_biascorr.nii.gz').shape[2] - 1)")
     echo "Using mporder = $MPORDER"
 
+    # --initrand=1 seeds the random choice of the voxels (--nvoxhp) on which eddy estimates its
+    # hyperparameters; without it, two runs on the same inputs differ from the first estimate on.
+    # eddy is still not bit-reproducible with several threads (see the README, Known limitations).
     EDDY_CMD="eddy diffusion \
                 --imain=\"$OUTPUT_DIR/${basename}_biascorr.nii.gz\" \
                 --mask=\"$DILATED2_BRAIN_MASK\" \
@@ -290,6 +335,7 @@ for file_path in "${detected_stacks[@]}"; do
                 --repol \
                 --ol_nstd=4 \
                 --nvoxhp=5000 \
+                --initrand=1 \
                 --niter=8 \
                 --fwhm=10,8,4,2,0,0,0,0 \
                 --ol_type=sw \
@@ -314,6 +360,16 @@ for file_path in "${detected_stacks[@]}"; do
    
         echo "Estimating distortion field with T2..."
 
+        # the T2 and its mask, copied next to the raw files on the local disk
+        if [ -n "${LOCAL_STEP_DIR}" ]; then
+            for var in T2_IMAGE T2_MASK; do
+                if [ -f "${!var}" ]; then
+                    cp "${!var}" "${STACK_LOCAL_DIR}/inputs/"
+                    printf -v "${var}" '%s' "${STACK_LOCAL_DIR}/inputs/$(basename "${!var}")"
+                fi
+            done
+        fi
+
         # extract the b0
         dwiextract \
             "$OUTPUT_DIR/${basename}_biascorr.mif" -bzero - | \
@@ -323,7 +379,7 @@ for file_path in "${detected_stacks[@]}"; do
 
         # flirt T2 to b0
         flirt \
-            -in $T2W_RECONSTRUCTED \
+            -in "$T2_IMAGE" \
             -ref "$OUTPUT_DIR/${basename}_b0_for_T2_masked.nii.gz" \
             -out "$OUTPUT_DIR/${basename}_T2_to_b0_flirt.nii.gz" \
             -omat "$OUTPUT_DIR/${basename}_T2_to_b0_flirt.mat" \
@@ -333,7 +389,7 @@ for file_path in "${detected_stacks[@]}"; do
             -searchrx -180 180 -searchry -180 180 -searchrz -180 180 \
 
         flirt \
-            -in $T2W_RECONSTRUCTED_MASK \
+            -in "$T2_MASK" \
             -ref "$OUTPUT_DIR/${basename}_b0_for_T2_masked.nii.gz" \
             -out "$OUTPUT_DIR/${basename}_T2_in_b0_mask.nii.gz" \
             -init "$OUTPUT_DIR/${basename}_T2_to_b0_flirt.mat" \
@@ -456,6 +512,17 @@ for file_path in "${detected_stacks[@]}"; do
     # extract avg b0 and b1000
     dwiextract "$OUTPUT_DIR/${basename}_dwi_final.mif" -bzero - | mrmath - mean -axis 3 "$OUTPUT_DIR/${basename}_final_b0.nii.gz" -force
     dwiextract "$OUTPUT_DIR/${basename}_dwi_final.mif" -no_bzero - | mrmath - mean -axis 3 "$OUTPUT_DIR/${basename}_final_b1000.nii.gz" -force 
+
+    # --- Copy the outputs of the stack back ---
+    if [ -n "${LOCAL_STEP_DIR}" ]; then
+        echo "Copying the outputs of ${basename} back to ${SHARED_OUTPUT_DIR} ($(du -sk "${STACK_LOCAL_DIR}/work" | awk '{printf "%.2f", $1 / 1048576}') GB)"
+        # the QC report replaces the one of an earlier run, as it does in the working folder
+        rm -rf "${SHARED_OUTPUT_DIR}/${basename}_dwi_eddycorr.qc"
+        local_disk_copy_back "${STACK_LOCAL_DIR}/work" "${SHARED_OUTPUT_DIR}"
+        mkdir -p "${SHARED_BRAIN_MASK_DIR}"
+        local_disk_copy_back "${STACK_LOCAL_DIR}/derivatives" "${SHARED_BRAIN_MASK_DIR}"
+        rm -rf "${STACK_LOCAL_DIR}"
+    fi
 
     echo "✅ Finished preprocessing: ${basename}"
 
