@@ -478,13 +478,14 @@ bash submit_batch.sh --dry-run --max-running 2 --exclude node17 sessions.txt
 | option | meaning | default |
 |---|---|---|
 | `--name NAME` | name of the batch, in its folder and job names | the list's file name without extension |
-| `--max-running N` | at most N sessions at once | 4 |
+| `--max-running N` | at most N sessions at once | 4, or 1 with `--nodelist` |
 | `--partition NAME` | Slurm partition | `interactive` |
 | `--mem SIZE` | memory per session | `300GB` |
 | `--cpus N` | CPUs per session (`--cpus-per-task`); step 6 uses N threads | 64 |
 | `--time LIMIT` | time limit per session | `150:00:00` |
 | `--exclude NODES` | nodes not to use, as for `sbatch --exclude` | none |
-| `--exclusive` | give each session a whole node (`sbatch --exclusive`); see below | off |
+| `--nodelist NODE` | run the sessions on this one node only (`sbatch --nodelist`); see below | any node |
+| `--exclusive` | give each session a whole node (`sbatch --exclusive`); refused where the partition forces node sharing; see below | off |
 | `--dry-run` | check the list and show what would be submitted; create nothing | |
 
 Before submitting, the script checks:
@@ -496,17 +497,45 @@ Before submitting, the script checks:
   record left at `running` by a live run, is a problem (see
   [One run at a time per session](#one-run-at-a-time-per-session)); the dry run says it too;
 - the table of run exclusions;
-- the code: the clone must have no uncommitted changes, unless `BABOFET_ALLOW_DIRTY=1`.
+- the code: the clone must have no uncommitted changes, unless `BABOFET_ALLOW_DIRTY=1`;
+- how the partition shares its nodes (`scontrol show partition`): `--exclusive` is refused
+  where the partition is set to `OverSubscribe=FORCE`, and the script warns when sessions may
+  share a node (see below). The dry run shows the setting.
 
-**Memory and `--exclusive`.** A session needs its peak memory (up to about 265 GB with 64
-CPUs) only during step 5, about 2 h of a run of 4 to 13 h; most of the run needs a few GB. On
-a cluster where Slurm places jobs by their CPUs only (memory is not a consumable resource),
-`--mem` does not keep sessions apart: several sessions, or other users' jobs, can share a node,
-and two sessions in step 5 at the same time can need more memory than the node has (a node
-failure, or processes stalled on the shared storage). `scontrol show config | grep
-SelectTypeParameters` says which case applies: memory is counted when the value ends in
-`_Memory` (or is `CR_Memory`). Where it is not counted, use `--exclusive`: each session then
-gets a whole node, and the node's other CPUs stay idle.
+**Sharing nodes.** A session needs its peak memory (up to about 265 GB with 64 CPUs) only
+during step 5, about 1 to 2 h of a run of 4 to 13 h; most of the run needs a few GB. Two
+sessions on the same node share its CPUs, and two sessions in step 5 at the same time can need
+more memory than the node has (a node failure, or processes stalled on the shared storage).
+Two Slurm settings decide whether Slurm keeps sessions apart:
+
+- whether memory is a consumable resource: `scontrol show config | grep SelectTypeParameters`.
+  It is when the value ends in `_Memory` (or is `CR_Memory`). Where it is not, `--mem` only
+  leaves out the nodes that have less memory installed than asked, and does not take the jobs
+  already running into account: two jobs that each ask for most of a node's memory can run on
+  it together.
+- how the partition shares its nodes: `scontrol show partition <name> | grep -o
+  'OverSubscribe=[^ ]*'`. With `NO` or `YES`, a job can ask for a whole node with
+  `--exclusive`. With `FORCE` or `FORCE:n`, Slurm runs up to n jobs on each core whatever the
+  jobs ask, and the partition's setting takes precedence over a job's `--exclusive`: two
+  sessions of 64 CPUs can then run on one node of 64 cores, each about half as fast, and share
+  its memory.
+
+So:
+
+- where the partition forces sharing, give each session its own node: one batch per node with
+  `--nodelist`, which runs its sessions one after the other (`--max-running` is then 1 unless
+  given). Jobs of other users can still be placed on the same node; only the cluster's
+  administrators can prevent that (memory as a consumable resource, or a partition that does
+  not force sharing);
+- elsewhere, where memory is not counted, use `--exclusive`: each session gets a whole node,
+  and the node's other CPUs stay idle;
+- where memory is counted and the partition does not force sharing, `--mem` is enough.
+
+```bash
+# two nodes that have the memory of a session, each running its own list
+bash submit_batch.sh --nodelist node15 --name part1 part1.txt
+bash submit_batch.sh --nodelist node16 --name part2 part2.txt
+```
 
 It then creates the batch folder, under `logs/batches/` of the clone (or under
 `BABOFET_BATCH_DIR`), named by date, time and batch name, and submits two jobs: the job array,

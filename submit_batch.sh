@@ -25,14 +25,18 @@ usage: bash submit_batch.sh [options] SESSIONS_FILE
 options:
   --name NAME          name of the batch, in its folder name and job names
                        (default: the list's file name without extension)
-  --max-running N      at most N sessions at once (default 4)
+  --max-running N      at most N sessions at once (default 4, or 1 with --nodelist)
   --partition NAME     Slurm partition (default interactive)
   --mem SIZE           memory per session (default 300GB)
   --cpus N             CPUs per session; step 6 uses N threads (default 64)
   --time LIMIT         time limit per session (default 150:00:00)
   --exclude NODES      nodes not to use, as for sbatch --exclude (default none)
+  --nodelist NODE      run the sessions on this node only (sbatch --nodelist), one at a time
+                       unless --max-running says otherwise (default: any node)
   --exclusive          give each session a whole node (sbatch --exclusive): no other job,
-                       from the batch or from other users, shares its node (default off)
+                       from the batch or from other users, shares its node (default off).
+                       Refused on a partition set to OverSubscribe=FORCE, where it has no
+                       effect: use --nodelist there (see README, "Sharing nodes")
   --dry-run            check the list and show what would be submitted; create nothing
   -h, --help           this help
 
@@ -43,12 +47,13 @@ EOF
 }
 
 NAME=""
-MAX_RUNNING=4
+MAX_RUNNING=""
 PARTITION=interactive
 MEM=300GB
 CPUS=64
 TIME_LIMIT=150:00:00
 EXCLUDE_NODES=""
+NODELIST=""
 EXCLUSIVE=0
 DRY_RUN=0
 LIST=""
@@ -61,6 +66,7 @@ while [ "$#" -gt 0 ]; do
         --cpus) CPUS="${2:?--cpus needs a value}"; shift 2 ;;
         --time) TIME_LIMIT="${2:?--time needs a value}"; shift 2 ;;
         --exclude) EXCLUDE_NODES="${2:?--exclude needs a value}"; shift 2 ;;
+        --nodelist) NODELIST="${2:?--nodelist needs a value}"; shift 2 ;;
         --exclusive) EXCLUSIVE=1; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         -h|--help) usage; exit 0 ;;
@@ -79,6 +85,14 @@ if [ ! -f "${LIST}" ]; then
     echo "ERROR: no sessions file ${LIST}" >&2; exit 2
 fi
 LIST="$(cd "$(dirname "${LIST}")" && pwd)/$(basename "${LIST}")"
+# one node, by name: each task of the array would otherwise need all the nodes listed
+if [ -n "${NODELIST}" ] && ! [[ "${NODELIST}" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    echo "ERROR: --nodelist takes one node name, not '${NODELIST}' (one batch per node)" >&2
+    exit 2
+fi
+if [ -z "${MAX_RUNNING}" ]; then
+    if [ -n "${NODELIST}" ]; then MAX_RUNNING=1; else MAX_RUNNING=4; fi
+fi
 for value in "${MAX_RUNNING}" "${CPUS}"; do
     case "${value}" in
         ''|*[!0-9]*|0*) echo "ERROR: --max-running and --cpus take a positive integer, not '${value}'" >&2; exit 2 ;;
@@ -90,6 +104,24 @@ if [ -z "${NAME}" ]; then
 fi
 if ! [[ "${NAME}" =~ ^[A-Za-z0-9._-]+$ ]]; then
     echo "ERROR: the batch name may only use letters, digits, '.', '_' and '-', not '${NAME}'" >&2
+    exit 2
+fi
+
+# --- how the partition shares its nodes (README, "Sharing nodes") ---
+# OverSubscribe=FORCE[:n] lets Slurm run up to n jobs on each core of the partition whatever the
+# jobs ask: the partition's setting takes precedence over a job's --exclusive, and two sessions
+# can share a node, its cores and its memory. Empty when scontrol cannot tell (not a Slurm host).
+OVERSUBSCRIBE=""
+if command -v scontrol > /dev/null; then
+    OVERSUBSCRIBE=$(scontrol show partition "${PARTITION}" 2> /dev/null \
+                        | grep -o 'OverSubscribe=[^ ]*' | head -n 1 | cut -d= -f2) || true
+fi
+if [ "${EXCLUSIVE}" = "1" ] && [[ "${OVERSUBSCRIBE}" == FORCE* ]]; then
+    echo "ERROR: --exclusive has no effect in partition ${PARTITION}, which is set to" \
+         "OverSubscribe=${OVERSUBSCRIBE}: the partition's setting takes precedence over a job's" \
+         "--exclusive, and sessions would still share nodes (their cores and their memory)." \
+         "Give each session its own node instead: one batch per node, with --nodelist NODE" \
+         "(see README, \"Sharing nodes\")." >&2
     exit 2
 fi
 
@@ -139,9 +171,15 @@ EXCLUDE_OPTIONS=()
 if [ -n "${EXCLUDE_NODES}" ]; then
     EXCLUDE_OPTIONS+=(--exclude "${EXCLUDE_NODES}")
 fi
-# --exclusive for the tasks only: on a cluster that places jobs by CPUs alone, --mem does not
-# keep two sessions (or another user's job) off the same node, and two sessions in step 5
-# together can need more memory than the node has (see README, "A batch of sessions")
+# --nodelist and --exclusive for the tasks only. On a cluster that places jobs by CPUs alone,
+# --mem does not keep two sessions (or another user's job) off the same node, and two sessions
+# in step 5 together can need more memory than the node has. --exclusive keeps them apart where
+# the partition lets a job ask for it; --nodelist with one session at a time does it where the
+# partition forces sharing (see README, "Sharing nodes").
+NODELIST_OPTIONS=()
+if [ -n "${NODELIST}" ]; then
+    NODELIST_OPTIONS+=(--nodelist "${NODELIST}")
+fi
 EXCLUSIVE_OPTIONS=()
 if [ "${EXCLUSIVE}" = "1" ]; then
     EXCLUSIVE_OPTIONS+=(--exclusive)
@@ -150,6 +188,7 @@ ARRAY_OPTIONS=(--job-name "babofet-${NAME}" --array "1-${N_SESSIONS}%${MAX_RUNNI
                --partition "${PARTITION}" --mem "${MEM}" --cpus-per-task "${CPUS}"
                --time "${TIME_LIMIT}" --nodes 1 --ntasks 1
                ${EXCLUDE_OPTIONS[@]+"${EXCLUDE_OPTIONS[@]}"}
+               ${NODELIST_OPTIONS[@]+"${NODELIST_OPTIONS[@]}"}
                ${EXCLUSIVE_OPTIONS[@]+"${EXCLUSIVE_OPTIONS[@]}"}
                --signal "B:TERM@300"
                --chdir "${FOLDER}/code" --output "${FOLDER}/logs/slurm-%A_%a.out")
@@ -161,9 +200,26 @@ SUMMARY_OPTIONS=(--job-name "babofet-${NAME}-summary" --partition "${PARTITION}"
 echo "Batch ${NAME}: ${N_SESSIONS} session(s) from ${LIST}"
 printf '%s\n' "${SESSIONS}" | tr '\t' ' ' | sed 's/^/  /'
 echo "Code: ${DESCRIBE} (${VERSION}$([ -n "${DIRTY_FILES}" ] && echo ", uncommitted changes allowed"))"
-echo "Per session: partition ${PARTITION}, ${CPUS} CPUs, ${MEM}, ${TIME_LIMIT}$([ "${EXCLUSIVE}" = "1" ] && echo ", a whole node"); at most ${MAX_RUNNING} at once${EXCLUDE_NODES:+; not on ${EXCLUDE_NODES}}"
+echo "Per session: partition ${PARTITION}, ${CPUS} CPUs, ${MEM}, ${TIME_LIMIT}$([ "${EXCLUSIVE}" = "1" ] && echo ", a whole node"); at most ${MAX_RUNNING} at once${NODELIST:+; on ${NODELIST} only}${EXCLUDE_NODES:+; not on ${EXCLUDE_NODES}}"
+echo "Node sharing in partition ${PARTITION}: OverSubscribe=${OVERSUBSCRIBE:-unknown (scontrol gave nothing)}"
 echo "Large temporaries: BABOFET_KEEP_TEMPORARIES=${BABOFET_KEEP_TEMPORARIES}"
 echo "Batch folder: ${FOLDER}"
+if [[ "${OVERSUBSCRIBE}" == FORCE* ]]; then
+    if [ -z "${NODELIST}" ]; then
+        echo "WARNING: partition ${PARTITION} forces node sharing (OverSubscribe=${OVERSUBSCRIBE}):" \
+             "a session may run on a node that already runs another session (of this batch or" \
+             "another one) or another job, and share its cores and memory. To give each session" \
+             "its own node, submit one batch per node with --nodelist NODE (see README," \
+             "\"Sharing nodes\")." >&2
+    elif [ "${MAX_RUNNING}" -gt 1 ] && [ "${N_SESSIONS}" -gt 1 ]; then
+        echo "WARNING: up to ${MAX_RUNNING} sessions of this batch will run on ${NODELIST} at the" \
+             "same time and share its cores and memory (partition ${PARTITION} is set to" \
+             "OverSubscribe=${OVERSUBSCRIBE}); --max-running 1 runs them one after the other." >&2
+    fi
+elif [ "${EXCLUSIVE}" = "1" ] && [ -z "${OVERSUBSCRIBE}" ]; then
+    echo "WARNING: could not read the OverSubscribe setting of partition ${PARTITION} (scontrol);" \
+         "--exclusive has no effect if it is FORCE." >&2
+fi
 
 if [ "${DRY_RUN}" = "1" ]; then
     echo
@@ -220,7 +276,7 @@ python3 scripts/batch.py info "${FOLDER}" --set "Name=${NAME}" "Created=$(date +
     "Commit=${COMMIT}" "Describe=${DESCRIBE}" "Version=${VERSION}" \
     "Sessions=${N_SESSIONS}" "MaxRunning=${MAX_RUNNING}" "Partition=${PARTITION}" \
     "Mem=${MEM}" "Cpus=${CPUS}" "Time=${TIME_LIMIT}" "Exclude=${EXCLUDE_NODES}" \
-    "Exclusive=${EXCLUSIVE}" \
+    "Nodelist=${NODELIST}" "Exclusive=${EXCLUSIVE}" "PartitionOverSubscribe=${OVERSUBSCRIBE}" \
     "BABOFET_KEEP_TEMPORARIES=${BABOFET_KEEP_TEMPORARIES}" \
     "BABOFET_ALLOW_DIRTY=${BABOFET_ALLOW_DIRTY:-0}" \
     "BABOFET_ALLOW_VERSION_MISMATCH=${BABOFET_ALLOW_VERSION_MISMATCH:-0}"
