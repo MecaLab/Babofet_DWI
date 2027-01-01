@@ -20,7 +20,7 @@ of the same session, then diffusion tensor maps and fibre orientation distributi
 ![Pipeline overview](images/pipeline.png)
 
 Method: Cazzolla M, et al. *An open-source pipeline for super-resolution of fetal non-human
-primate diffusion MRI.* ISBI 2026.
+primate diffusion MRI.* OHBM 2026, poster 2357.
 
 ## Contents
 
